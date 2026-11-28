@@ -1,6 +1,6 @@
 import { ACTIVITY, targets, macrosOf, sumMacros, suggestNext, volume, leanMass, bmrMifflin, bmrKatch } from './calc.js';
 import { FOODS } from './foods.js';
-import { SESSIONS, WEEK_DEFAULT, REST_LABEL, DAYS, LOWER_RE } from './plan.js';
+import { DEFAULT_PLAN, DAYS, LOWER_RE } from './plan.js';
 
 /* ---------- utilidades ---------- */
 const KEY = 'hermes-fit-v1';
@@ -33,12 +33,28 @@ function toast(msg) {
 /* ---------- estado ---------- */
 const DEFAULT = {
   profile: { sex: 'm', age: 25, height: 175, weight: 75, bf: 20, activity: 1.55, formula: 'mifflin', adj: -10, protein: 2.0, fat: 0.8 },
-  customFoods: [], customExercises: [], workouts: [], meals: [], body: [],
+  customFoods: [], plan: DEFAULT_PLAN, planSeen: false, workouts: [], meals: [], body: [],
 };
+// Garante o formato atual (também usado ao importar backups e ao migrar dados antigos).
+function normalize(s) {
+  const out = { ...structuredClone(DEFAULT), ...s, profile: { ...DEFAULT.profile, ...(s.profile || {}) } };
+  if (!s.plan || !Array.isArray(s.plan.sessions)) {
+    // dados antigos: o plano era fixo, e exercícios próprios ficavam em customExercises
+    out.plan = structuredClone(DEFAULT_PLAN);
+    for (const ce of s.customExercises || []) {
+      const se = out.plan.sessions.find((x) => x.id === ce.session);
+      if (se && !se.exercises.includes(ce.name)) se.exercises.push(ce.name);
+    }
+    out.planSeen = (s.workouts || []).length > 0;
+  }
+  out.plan.week = out.plan.week || {};
+  delete out.customExercises;
+  return out;
+}
 function load() {
   try {
     const s = JSON.parse(localStorage.getItem(KEY) || 'null');
-    if (s) return { ...structuredClone(DEFAULT), ...s, profile: { ...DEFAULT.profile, ...(s.profile || {}) } };
+    if (s) return normalize(s);
   } catch { /* dados corrompidos: começa do zero */ }
   return structuredClone(DEFAULT);
 }
@@ -48,16 +64,18 @@ function save() {
   catch { toast('Não consegui salvar (armazenamento cheio ou bloqueado)'); }
 }
 
-const defaultSession = (d) => WEEK_DEFAULT[weekday(d)] || 'Push';
+const defaultSession = (d) => {
+  const id = state.plan.week[weekday(d)];
+  return state.plan.sessions.some((s) => s.id === id) ? id : (state.plan.sessions[0]?.id ?? '');
+};
 const ui = {
-  tab: 'treino',
+  tab: 'treino', sub: '', focus: null,
   date: today(), session: defaultSession(today()), ex: '', kg: '', reps: '', rir: '1',
   dietDate: today(), meal: 'Almoço', food: FOODS[0].id, grams: '',
   bodyDate: today(), bodyW: '', bodyBf: '',
 };
 
 const allFoods = () => [...FOODS, ...state.customFoods];
-const exercisesFor = (s) => [...SESSIONS[s].exercises, ...state.customExercises.filter((e) => e.session === s).map((e) => e.name)];
 
 /* ---------- navegação ---------- */
 const TABS = [['treino', '🏋️ Treino'], ['dieta', '🍽️ Dieta'], ['corpo', '📈 Corpo'], ['config', '⚙️ Dados']];
@@ -69,32 +87,54 @@ function render() {
   renderNav();
   const app = document.getElementById('app'); app.replaceChildren();
   ({ treino: viewTreino, dieta: viewDieta, corpo: viewCorpo, config: viewConfig })[ui.tab](app);
+  if (ui.focus) { document.querySelector(ui.focus)?.focus(); ui.focus = null; }
 }
 
 /* ---------- treino ---------- */
+const sessionName = (id) => state.plan.sessions.find((s) => s.id === id)?.name ?? id;
+const sessionById = (id) => state.plan.sessions.find((s) => s.id === id);
+
 function lastSets(ex, beforeDate) {
   const ws = state.workouts.filter((w) => w.date < beforeDate && w.sets.some((s) => s.ex === ex)).sort((a, b) => b.date.localeCompare(a.date));
   return ws.length ? { date: ws[0].date, sets: ws[0].sets.filter((s) => s.ex === ex) } : null;
 }
 
 function viewTreino(app) {
-  const dow = weekday(ui.date);
-  const exs = exercisesFor(ui.session);
-  if (!exs.includes(ui.ex)) ui.ex = exs[0];
-  const w = state.workouts.find((x) => x.date === ui.date && x.session === ui.session);
-  const last = lastSets(ui.ex, ui.date);
-  const lower = ui.session === 'Legs' || LOWER_RE.test(ui.ex);
-  const sug = last ? suggestNext(last.sets, { lower }) : null;
-
+  if (ui.sub === 'plano') return viewPlano(app);
+  const plan = state.plan;
   app.append(h('h1', {}, 'Treino'));
 
-  const planned = WEEK_DEFAULT[dow];
+  if (!state.planSeen) {
+    app.append(h('div', { class: 'card' }, h('h2', {}, 'Monte o seu treino'),
+      h('p', { class: 'muted' }, 'Começamos com um modelo (Push, Pull, Legs, Torso e Limbs). Você pode editar sessões e exercícios, ou começar do zero.'),
+      h('button', { class: 'primary', onclick: () => { state.planSeen = true; save(); ui.sub = 'plano'; render(); } }, 'Editar meu plano'),
+      h('button', { class: 'primary', onclick: () => { state.plan = { sessions: [], week: {} }; state.planSeen = true; save(); ui.sub = 'plano'; render(); } }, 'Começar do zero'),
+      h('button', { class: 'ghost', onclick: () => { state.planSeen = true; save(); render(); } }, 'Manter o modelo')));
+  }
+
+  if (!plan.sessions.length) {
+    app.append(h('div', { class: 'card' }, h('p', { class: 'muted' }, 'Você ainda não tem sessões de treino.'),
+      h('button', { class: 'primary', onclick: () => { ui.sub = 'plano'; render(); } }, 'Criar minhas sessões')));
+    historyCard(app);
+    return;
+  }
+
+  if (!sessionById(ui.session)) ui.session = defaultSession(ui.date);
+  const dow = weekday(ui.date);
+  const exs = sessionById(ui.session).exercises;
+  if (!exs.includes(ui.ex)) ui.ex = exs[0] ?? '';
+  const w = state.workouts.find((x) => x.date === ui.date && x.session === ui.session);
+  const last = ui.ex ? lastSets(ui.ex, ui.date) : null;
+  const lower = LOWER_RE.test(ui.ex) || LOWER_RE.test(sessionName(ui.session));
+  const sug = last ? suggestNext(last.sets, { lower }) : null;
+
   app.append(h('div', { class: 'card' },
     h('div', { class: 'row' },
       h('div', {}, h('label', {}, 'Data'), h('input', { type: 'date', value: ui.date, onchange: (e) => { ui.date = e.target.value || today(); ui.session = defaultSession(ui.date); render(); } })),
       h('div', {}, h('label', {}, 'Sessão'), h('select', { value: ui.session, onchange: (e) => { ui.session = e.target.value; render(); } },
-        Object.entries(SESSIONS).map(([k, v]) => h('option', { value: k }, v.label))))),
-    planned ? null : h('p', { class: 'muted' }, `${DAYS[dow]}: ${REST_LABEL[dow] || 'descanso'} no plano padrão. Você ainda pode registrar um treino.`)));
+        plan.sessions.map((s) => h('option', { value: s.id }, s.name))))),
+    plan.week[dow] ? null : h('p', { class: 'muted' }, `${DAYS[dow]} é dia de descanso no seu plano. Você ainda pode registrar um treino.`),
+    h('button', { class: 'ghost', onclick: () => { ui.sub = 'plano'; render(); } }, '✏️ Editar meu plano')));
 
   const kg = h('input', { type: 'text', inputmode: 'decimal', placeholder: 'kg', value: ui.kg, oninput: (e) => (ui.kg = e.target.value) });
   const reps = h('input', { type: 'text', inputmode: 'numeric', placeholder: 'reps', value: ui.reps, oninput: (e) => (ui.reps = e.target.value) });
@@ -103,37 +143,39 @@ function viewTreino(app) {
 
   app.append(h('div', { class: 'card' },
     h('h2', {}, 'Registrar série'),
-    h('label', {}, 'Exercício'),
-    h('select', { value: ui.ex, onchange: (e) => { ui.ex = e.target.value; render(); } }, exs.map((x) => h('option', { value: x }, x))),
-    last ? h('div', { class: 'hint' },
-      `Última vez (${fmtDate(last.date)}): ` + last.sets.map((s) => `${n1(s.kg)}×${s.reps}`).join(' · '),
-      sug ? h('div', {}, `Sugestão: ${n1(sug.kg)} kg × ${sug.reps}${sug.up ? ' (subir carga)' : ''}`) : null)
-      : h('p', { class: 'muted' }, 'Sem histórico desse exercício ainda.'),
-    h('div', { class: 'row' },
-      h('div', {}, h('label', {}, 'Carga (kg)'), kg),
-      h('div', {}, h('label', {}, 'Repetições'), reps),
-      h('div', {}, h('label', {}, 'RIR'), rir)),
-    h('button', { class: 'primary', onclick: () => {
-      const k = num(ui.kg), r = parseInt(ui.reps, 10);
-      if (!(k >= 0) || !(r > 0)) return toast('Preencha carga e repetições');
-      let wk = state.workouts.find((x) => x.date === ui.date && x.session === ui.session);
-      if (!wk) { wk = { id: uid(), date: ui.date, session: ui.session, sets: [] }; state.workouts.push(wk); }
-      wk.sets.push({ ex: ui.ex, kg: k, reps: r, rir: parseInt(ui.rir, 10) });
-      ui.reps = ''; save(); render(); toast('Série salva');
-    } }, 'Adicionar série'),
-    h('details', {}, h('summary', { class: 'muted' }, 'Criar exercício próprio'),
+    exs.length ? [
+      h('label', {}, 'Exercício'),
+      h('select', { value: ui.ex, onchange: (e) => { ui.ex = e.target.value; render(); } }, exs.map((x) => h('option', { value: x }, x))),
+      last ? h('div', { class: 'hint' },
+        `Última vez (${fmtDate(last.date)}): ` + last.sets.map((s) => `${n1(s.kg)}×${s.reps}`).join(' · '),
+        sug ? h('div', {}, `Sugestão: ${n1(sug.kg)} kg × ${sug.reps}${sug.up ? ' (subir carga)' : ''}`) : null)
+        : h('p', { class: 'muted' }, 'Sem histórico desse exercício ainda.'),
+      h('div', { class: 'row' },
+        h('div', {}, h('label', {}, 'Carga (kg)'), kg),
+        h('div', {}, h('label', {}, 'Repetições'), reps),
+        h('div', {}, h('label', {}, 'RIR'), rir)),
+      h('button', { class: 'primary', onclick: () => {
+        const k = num(ui.kg), r = parseInt(ui.reps, 10);
+        if (!(k >= 0) || !(r > 0)) return toast('Preencha carga e repetições');
+        let wk = state.workouts.find((x) => x.date === ui.date && x.session === ui.session);
+        if (!wk) { wk = { id: uid(), date: ui.date, session: ui.session, name: sessionName(ui.session), sets: [] }; state.workouts.push(wk); }
+        wk.sets.push({ ex: ui.ex, kg: k, reps: r, rir: parseInt(ui.rir, 10) });
+        ui.reps = ''; save(); render(); toast('Série salva');
+      } }, 'Adicionar série'),
+    ] : h('p', { class: 'muted' }, 'Esta sessão ainda não tem exercícios. Adicione no plano.'),
+    h('details', {}, h('summary', { class: 'muted' }, 'Adicionar exercício a esta sessão'),
       (() => {
         const inp = h('input', { type: 'text', placeholder: 'Nome do exercício' });
         return h('div', {}, inp, h('button', { class: 'primary', onclick: () => {
           const name = inp.value.trim();
-          if (!name || exs.includes(name)) return toast('Nome vazio ou já existe');
-          state.customExercises.push({ name, session: ui.session }); ui.ex = name; save(); render();
+          if (!name || exs.some((x) => x.toLowerCase() === name.toLowerCase())) return toast('Nome vazio ou já existe');
+          exs.push(name); ui.ex = name; save(); render();
         } }, 'Adicionar à sessão'));
       })())));
 
-  // séries de hoje, agrupadas por exercício
+  // séries do dia, agrupadas por exercício
   const sets = w ? w.sets : [];
-  const card = h('div', { class: 'card' }, h('h2', {}, `Séries de ${fmtDate(ui.date)} — ${ui.session}`));
+  const card = h('div', { class: 'card' }, h('h2', {}, `Séries de ${fmtDate(ui.date)} — ${sessionName(ui.session)}`));
   if (!sets.length) card.append(h('p', { class: 'muted' }, 'Nenhuma série registrada.'));
   const order = [...new Set(sets.map((s) => s.ex))];
   for (const ex of order) {
@@ -148,11 +190,77 @@ function viewTreino(app) {
   if (sets.length) card.append(h('p', { class: 'muted' }, `Volume total: ${n0(volume(sets))} kg`));
   app.append(card);
 
+  historyCard(app);
+}
+
+function historyCard(app) {
   const hist = [...state.workouts].sort((a, b) => b.date.localeCompare(a.date)).slice(0, 8);
   if (hist.length) app.append(h('div', { class: 'card' }, h('h2', {}, 'Histórico recente'),
     hist.map((x) => h('div', { class: 'item' },
-      h('div', { class: 'l' }, `${fmtDate(x.date)} · ${x.session}`),
+      h('div', { class: 'l' }, `${fmtDate(x.date)} · ${x.name || sessionName(x.session)}`),
       h('div', { class: 'muted' }, `${x.sets.length} séries · ${n0(volume(x.sets))} kg`)))));
+}
+
+/* ---------- editor do plano ---------- */
+function viewPlano(app) {
+  const plan = state.plan;
+  const persist = (focus) => { save(); ui.focus = focus || null; render(); };
+  app.append(h('button', { class: 'ghost', onclick: () => { ui.sub = ''; render(); window.scrollTo(0, 0); } }, '← Voltar ao treino'));
+  app.append(h('h1', {}, 'Meu plano'));
+
+  app.append(h('div', { class: 'card' }, h('h2', {}, 'Semana'),
+    plan.sessions.length ? [1, 2, 3, 4, 5, 6, 0].map((d) => h('div', { class: 'item' },
+      h('div', { class: 'l', style: 'text-transform:capitalize' }, DAYS[d]),
+      h('select', { style: 'width:auto;max-width:62%', value: plan.week[d] || '', onchange: (e) => { plan.week[d] = e.target.value || null; save(); } },
+        h('option', { value: '' }, 'Descanso'), plan.sessions.map((s) => h('option', { value: s.id }, s.name)))))
+      : h('p', { class: 'muted' }, 'Crie uma sessão para montar a semana.')));
+
+  for (const s of plan.sessions) {
+    const addInp = h('input', { type: 'text', placeholder: 'Novo exercício', 'data-add': s.id });
+    const add = () => {
+      const name = addInp.value.trim();
+      if (!name) return;
+      if (s.exercises.some((x) => x.toLowerCase() === name.toLowerCase())) return toast('Esse exercício já está na sessão');
+      s.exercises.push(name); persist(`[data-add="${s.id}"]`);
+    };
+    addInp.addEventListener('keydown', (e) => { if (e.key === 'Enter') add(); });
+    const move = (i, d) => { const j = i + d; if (j < 0 || j >= s.exercises.length) return; [s.exercises[i], s.exercises[j]] = [s.exercises[j], s.exercises[i]]; persist(); };
+    app.append(h('div', { class: 'card' },
+      h('label', {}, 'Nome da sessão'),
+      h('input', { type: 'text', value: s.name, onchange: (e) => { const v = e.target.value.trim(); if (v) { s.name = v; save(); } render(); } }),
+      h('div', { style: 'margin-top:8px' }),
+      s.exercises.length ? s.exercises.map((x, i) => h('div', { class: 'item' },
+        h('div', { class: 'l' }, x),
+        h('div', { class: 'fixed' },
+          h('button', { class: 'ghost', disabled: i === 0, 'aria-label': 'Subir', onclick: () => move(i, -1) }, '↑'),
+          h('button', { class: 'ghost', disabled: i === s.exercises.length - 1, 'aria-label': 'Descer', onclick: () => move(i, 1) }, '↓'),
+          h('button', { class: 'ghost danger', 'aria-label': 'Remover exercício', onclick: () => { s.exercises.splice(i, 1); persist(); } }, '✕'))))
+        : h('p', { class: 'muted' }, 'Nenhum exercício ainda.'),
+      h('div', { class: 'row', style: 'margin-top:8px' }, addInp, h('button', { class: 'fixed', onclick: add }, 'Adicionar')),
+      h('button', { class: 'ghost danger', style: 'margin-top:10px', onclick: () => {
+        if (!confirm(`Excluir a sessão "${s.name}"? O histórico de treinos já registrados é mantido.`)) return;
+        plan.sessions = plan.sessions.filter((x) => x.id !== s.id);
+        for (const d of Object.keys(plan.week)) if (plan.week[d] === s.id) plan.week[d] = null;
+        persist();
+      } }, 'Excluir sessão')));
+  }
+
+  const nameInp = h('input', { type: 'text', placeholder: 'Ex.: Upper, Peito e tríceps, Full body' });
+  const create = () => {
+    const name = nameInp.value.trim();
+    if (!name) return toast('Dê um nome à sessão');
+    plan.sessions.push({ id: 's_' + uid(), name, exercises: [] });
+    const last = plan.sessions[plan.sessions.length - 1];
+    persist(`[data-add="${last.id}"]`);
+  };
+  nameInp.addEventListener('keydown', (e) => { if (e.key === 'Enter') create(); });
+  app.append(h('div', { class: 'card' }, h('h2', {}, 'Nova sessão'), nameInp,
+    h('button', { class: 'primary', onclick: create }, 'Criar sessão')));
+
+  app.append(h('div', { class: 'card' }, h('h2', {}, 'Recomeçar'),
+    h('p', { class: 'muted' }, 'O histórico de treinos já registrado é mantido nas duas opções.'),
+    h('button', { onclick: () => { if (confirm('Trocar o seu plano pelo modelo Push / Pull / Legs / Torso / Limbs?')) { state.plan = structuredClone(DEFAULT_PLAN); persist(); } } }, 'Usar o modelo PPL + Torso + Limbs'),
+    h('button', { class: 'ghost danger', style: 'margin-left:8px', onclick: () => { if (confirm('Apagar todas as sessões do plano e começar do zero?')) { state.plan = { sessions: [], week: {} }; persist(); } } }, 'Começar do zero')));
 }
 
 /* ---------- dieta ---------- */
@@ -332,12 +440,12 @@ function viewConfig(app) {
       try {
         const s = JSON.parse(await file.text());
         if (typeof s !== 'object' || !s || !Array.isArray(s.workouts) || !Array.isArray(s.meals)) throw new Error('formato');
-        state = { ...structuredClone(DEFAULT), ...s, profile: { ...DEFAULT.profile, ...(s.profile || {}) } };
+        state = normalize(s);
         save(); render(); toast('Backup importado');
       } catch { toast('Arquivo inválido'); }
     } }),
     h('button', { class: 'ghost danger', style: 'margin-top:14px', onclick: () => {
-      if (confirm('Apagar TODOS os dados deste aparelho?')) { state = structuredClone(DEFAULT); save(); render(); }
+      if (confirm('Apagar TODOS os dados deste aparelho?')) { state = structuredClone(DEFAULT); ui.session = defaultSession(ui.date); save(); render(); }
     } }, 'Apagar tudo')));
 }
 
