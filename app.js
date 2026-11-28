@@ -633,7 +633,7 @@ function foodPicker(gramsInput) {
     h('span', {}, h('b', {}, x.name), h('div', { class: 'muted' }, `${x.src || 'Meu'} · ${n0(x.k)} kcal · P ${n1(x.p)} · C ${n1(x.c)} · G ${n1(x.f)} por 100 g`)), extra || null);
   function draw() {
     const sel = foodById(ui.food), res = searchFoods(ui.q);
-    box.replaceChildren(
+    box.replaceChildren(...[
       h('label', {}, 'Alimento (busque pelo nome ou digite um código de barras)'),
       h('input', { type: 'text', 'data-fsearch': '1', placeholder: 'Ex.: frango, tapioca, 7891000100103', value: ui.q,
         oninput: (e) => { ui.q = e.target.value; ui.off = null; draw(); const i = box.querySelector('[data-fsearch]'); i.focus(); i.setSelectionRange(ui.q.length, ui.q.length); } }),
@@ -649,7 +649,7 @@ function foodPicker(gramsInput) {
         ui.off && ui.off.s === 'load' ? h('p', { class: 'muted' }, 'Buscando…') : null,
         ui.off && ui.off.s === 'err' ? h('p', { class: 'muted' }, '⚠️ Não foi possível buscar agora (sem conexão ou serviço indisponível). Use a TACO ou cadastre o alimento manualmente.') : null,
         ui.off && ui.off.s === 'ok' ? (ui.off.items.length ? [h('p', { class: 'muted' }, 'Dados colaborativos de rótulos: confira com a embalagem. Toque para usar.'), ui.off.items.map((x) => row(x))] : h('p', { class: 'muted' }, 'Nenhum produto com calorias encontrado.')) : null) : null,
-      sel ? h('div', { class: 'hint', 'data-selected': '1' }, h('b', {}, sel.name), h('div', {}, `${sel.src || 'Meu'} · ${n0(sel.k)} kcal por 100 g`), h('div', { 'data-preview': '1' }, previewText(sel))) : null);
+      sel ? h('div', { class: 'hint', 'data-selected': '1' }, h('b', {}, sel.name), h('div', {}, `${sel.src || 'Meu'} · ${n0(sel.k)} kcal por 100 g`), h('div', { 'data-preview': '1' }, previewText(sel))) : null].filter(Boolean));
   }
   const previewText = (sel) => { const g = num(ui.grams); if (!(g > 0)) return 'Informe as gramas para ver o total.'; const m = macrosOf(sel, g); return `${n0(g)} g = ${n0(m.k)} kcal · P ${n1(m.p)} · C ${n1(m.c)} · G ${n1(m.f)}`; };
   gramsInput.addEventListener('input', () => { const el = box.querySelector('[data-preview]'); const sel = foodById(ui.food); if (el && sel) el.textContent = previewText(sel); });
