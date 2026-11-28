@@ -16,14 +16,125 @@ export const bmrMifflin = ({ sex, age, height, weight }) =>
 // Katch-McArdle: usa massa magra, então depende do % de gordura informado
 export const bmrKatch = ({ weight, bf }) => 370 + 21.6 * leanMass(weight, bf);
 
+// ---------- objetivos, faixas de referência e metas ----------
+// Cada objetivo traz faixas de calorias (% sobre o gasto total), proteína e gordura, com 3 opções
+// prontas (mínimo / recomendado / máximo da faixa) e a fonte. Em "Outro" a pessoa digita o valor livre.
+const o = (k, label, v) => ({ k, label, v });
+export const GOALS = {
+  hyp: {
+    label: 'Hipertrofia', short: 'ganhar massa', desc: 'Ganhar massa muscular, com superávit calórico moderado.',
+    cal: { range: [5, 20], opts: [o('low', 'Conservador', 5), o('rec', 'Padrão', 10), o('high', 'Agressivo', 20)],
+      src: 'Iraki et al., 2019: +10–20% acima da manutenção para iniciantes/intermediários e +5–10% para avançados (ganho-alvo de ~0,25–0,5% do peso por semana).' },
+    protein: { base: 'bw', range: [1.6, 2.2], opts: [o('low', 'Mínimo', 1.6), o('rec', 'Recomendado', 1.9), o('high', 'Máximo', 2.2)],
+      src: 'Morton et al., 2018: os ganhos de massa magra estabilizam em ~1,6 g/kg/dia, com limite superior do intervalo de confiança em 2,2 g/kg.' },
+    fat: { unit: 'gkg', range: [0.5, 1.5], opts: [o('low', 'Mínimo', 0.5), o('rec', 'Recomendado', 1.0), o('high', 'Máximo', 1.5)],
+      src: 'Iraki et al., 2019: 0,5–1,5 g/kg/dia; o restante das calorias vai para carboidratos (pelo menos 3–5 g/kg).' },
+    rateRange: [0.25, 0.5], rateLabel: 'ganho',
+  },
+  cut: {
+    label: 'Redução de peso', short: 'perder gordura', desc: 'Perder gordura preservando o máximo de massa muscular.',
+    cal: { range: [-25, -15], opts: [o('low', 'Suave', -15), o('rec', 'Padrão', -20), o('high', 'Rápido', -25)],
+      src: 'Helms et al., 2014: déficit que gere perda de ~0,5–1% do peso por semana para preservar massa magra. O app mostra a perda estimada de cada opção.' },
+    protein: { base: 'lbm', range: [2.3, 3.1], opts: [o('low', 'Mínimo', 2.3), o('rec', 'Recomendado', 2.7), o('high', 'Máximo', 3.1)],
+      src: 'Helms et al., 2014 e ISSN (Jäger et al., 2017): 2,3–3,1 g/kg de massa magra em déficit, em quem treina força.' },
+    fat: { unit: 'pct', range: [15, 30], opts: [o('low', 'Mínimo', 15), o('rec', 'Recomendado', 25), o('high', 'Máximo', 30)],
+      src: 'Helms et al., 2014: 15–30% das calorias; o restante vai para carboidratos.' },
+    rateRange: [0.5, 1], rateLabel: 'perda',
+  },
+  both: {
+    label: 'Ambos (recomposição)', short: 'perder gordura e ganhar massa', desc: 'Perder gordura e ganhar músculo ao mesmo tempo, com déficit pequeno.',
+    cal: { range: [-15, -5], opts: [o('low', 'Suave', -5), o('rec', 'Padrão', -10), o('high', 'Forte', -15)],
+      src: 'Faixa prática adaptada: a recomposição em treinados costuma combinar treino de força progressivo, proteína alta e balanço energético modesto (Barakat et al., 2020).' },
+    protein: { base: 'lbm', range: [2.3, 3.1], opts: [o('low', 'Mínimo', 2.3), o('rec', 'Recomendado', 2.7), o('high', 'Máximo', 3.1)],
+      src: 'Como há déficit, usa a referência de ISSN (Jäger et al., 2017) e Helms et al., 2014: 2,3–3,1 g/kg de massa magra.' },
+    fat: { unit: 'pct', range: [15, 30], opts: [o('low', 'Mínimo', 15), o('rec', 'Recomendado', 25), o('high', 'Máximo', 30)],
+      src: 'Helms et al., 2014: 15–30% das calorias; o restante vai para carboidratos.' },
+    rateRange: [0, 0.5], rateLabel: 'perda',
+  },
+  maint: {
+    label: 'Manutenção', short: 'manter o peso', desc: 'Manter peso e composição corporal, com treino e boa alimentação.',
+    cal: { range: [-5, 5], opts: [o('low', 'Déficit leve', -5), o('rec', 'Manter', 0), o('high', 'Superávit leve', 5)],
+      src: 'Faixa prática: manter as calorias perto do gasto total estimado (±5%).' },
+    protein: { base: 'bw', range: [1.4, 2.0], opts: [o('low', 'Mínimo', 1.4), o('rec', 'Recomendado', 1.7), o('high', 'Máximo', 2.0)],
+      src: 'ISSN (Jäger et al., 2017): 1,4–2,0 g/kg/dia é suficiente para a maioria de quem treina.' },
+    fat: { unit: 'pct', range: [20, 35], opts: [o('low', 'Mínimo', 20), o('rec', 'Recomendado', 25), o('high', 'Máximo', 35)],
+      src: 'IOM (faixa de distribuição aceitável de macronutrientes): 20–35% das calorias.' },
+    rateRange: null, rateLabel: '',
+  },
+};
+
+export const defaultSel = () => ({ cal: { k: 'rec' }, protein: { k: 'rec' }, fat: { k: 'rec' } });
+
+// Perfis antigos tinham adj / protein / fat soltos; viram objetivo "Ambos" com os valores antigos.
+export function migrateProfile(p = {}) {
+  const out = { ...p };
+  if (!out.goal) {
+    out.goal = 'both'; out.sel = defaultSel();
+    if (typeof p.adj === 'number') {
+      const m = GOALS.both.cal.opts.find((x) => x.v === p.adj);
+      out.sel.cal = m ? { k: m.k } : { k: 'other', v: p.adj };
+    }
+    if (typeof p.protein === 'number') out.sel.protein = { k: 'other', v: p.protein }; // g/kg de peso
+    if (typeof p.fat === 'number') out.sel.fat = { k: 'other', v: p.fat };             // g/kg de peso
+  }
+  delete out.adj; delete out.protein; delete out.fat;
+  if (!GOALS[out.goal]) out.goal = 'both';
+  out.sel = { ...defaultSel(), ...(out.sel || {}) };
+  return out;
+}
+
+// Valor numérico de uma escolha: opção pronta (valor da faixa) ou "other" (valor livre)
+export function selValue(goalKey, kind, sel) {
+  const g = (GOALS[goalKey] || GOALS.both)[kind];
+  if (sel && sel.k === 'other') return Number(sel.v);
+  return (g.opts.find((x) => x.k === (sel && sel.k)) || g.opts.find((x) => x.k === 'rec')).v;
+}
+
 export function targets(p) {
+  const goal = GOALS[p.goal] ? p.goal : 'both';
+  const G = GOALS[goal];
+  const sel = p.sel || defaultSel();
   const bmr = p.formula === 'katch' ? bmrKatch(p) : bmrMifflin(p);
   const tdee = bmr * p.activity;
-  const kcal = tdee * (1 + p.adj / 100);
-  const protein = p.protein * p.weight;
-  const fat = p.fat * p.weight;
+  const lbm = leanMass(p.weight, p.bf);
+
+  const adj = selValue(goal, 'cal', sel.cal);
+  const kcal = tdee * (1 + adj / 100);
+
+  const pv = selValue(goal, 'protein', sel.protein);
+  const protein = sel.protein && sel.protein.k === 'other' ? pv * p.weight : pv * (G.protein.base === 'lbm' ? lbm : p.weight);
+
+  const fv = selValue(goal, 'fat', sel.fat);
+  const fat = sel.fat && sel.fat.k === 'other' ? fv * p.weight : G.fat.unit === 'pct' ? (kcal * fv) / 100 / 9 : fv * p.weight;
+
   const carbs = Math.max(0, (kcal - protein * 4 - fat * 9) / 4);
-  return { bmr, tdee, kcal, protein, fat, carbs };
+  const weekly = ((kcal - tdee) * 7) / 7700; // kg/semana, estimativa (7700 kcal ≈ 1 kg de massa corporal)
+  return { goal, bmr, tdee, lbm, adj, kcal, protein, fat, carbs, weekly, weeklyPct: (weekly / p.weight) * 100 };
+}
+
+// Gramas (proteína/gordura) ou kcal de uma opção pronta, para mostrar nos botões
+export function presetAmount(p, kind, v, kcal) {
+  const G = GOALS[p.goal] || GOALS.both;
+  if (kind === 'protein') return v * (G.protein.base === 'lbm' ? leanMass(p.weight, p.bf) : p.weight);
+  if (kind === 'fat') return G.fat.unit === 'pct' ? (kcal * v) / 100 / 9 : v * p.weight;
+  return kcal;
+}
+
+// ---------- água ----------
+// Faixa de água TOTAL (bebidas + alimentos) = 1,0 a 1,4 mL por kcal de gasto: ~1 mL/kcal (NRC, citado por Sawka et al.)
+// até ~1,4 mL/kcal (razão entre a ingestão adequada do IOM, 3,7 L, e o gasto de ~2.600–2.800 kcal de homens adultos).
+// Só ~81% da água total vem de líquidos (IOM, 2005); a meta é a do TOPO da faixa.
+export const WATER = { low: 1.0, high: 1.4, fluidShare: 0.81, refillPerKg: 1500, preMlPerKg: [5, 7], maxLossPct: 2 };
+const round50 = (x) => Math.round(x / 50) * 50;
+export function waterPlan(tdee) {
+  return { totalLow: tdee * WATER.low, totalHigh: tdee * WATER.high,
+    low: round50(tdee * WATER.low * WATER.fluidShare), high: round50(tdee * WATER.high * WATER.fluidShare) };
+}
+// ACSM (2007): repor ~1,25–1,5 L por kg perdido no treino (usamos o topo, 1,5 L) e evitar perder mais de 2% do peso.
+export function sweatRefill(pre, post) {
+  if (!(pre > 0) || !(post > 0)) return { loss: 0, pct: 0, ml: 0, over: false };
+  const loss = Math.max(0, pre - post);
+  return { loss, pct: (loss / pre) * 100, ml: Math.round((loss * WATER.refillPerKg) / 10) * 10, over: (loss / pre) * 100 > WATER.maxLossPct };
 }
 
 // food: macros por 100 g -> macros para `g` gramas

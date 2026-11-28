@@ -1,4 +1,4 @@
-import { ACTIVITY, targets, macrosOf, sumMacros, suggestNext, volume, leanMass, bmrMifflin, bmrKatch, groupsOf, ssLabel, TECHS, describeSet, shortSet, goalText, fmtClock } from './calc.js';
+import { ACTIVITY, GOALS, defaultSel, selValue, migrateProfile, presetAmount, WATER, waterPlan, sweatRefill, targets, macrosOf, sumMacros, suggestNext, volume, leanMass, bmrMifflin, bmrKatch, groupsOf, ssLabel, TECHS, describeSet, shortSet, goalText, fmtClock } from './calc.js';
 import { FOODS } from './foods.js';
 import { DEFAULT_PLAN, DAYS, LOWER_RE } from './plan.js';
 
@@ -32,12 +32,12 @@ function toast(msg) {
 
 /* ---------- estado ---------- */
 const DEFAULT = {
-  profile: { sex: 'm', age: 25, height: 175, weight: 75, bf: 20, activity: 1.55, formula: 'mifflin', adj: -10, protein: 2.0, fat: 0.8 },
-  customFoods: [], plan: DEFAULT_PLAN, planSeen: false, settings: { rest: 90, auto: true }, workouts: [], meals: [], body: [],
+  profile: { sex: 'm', age: 25, height: 175, weight: 75, bf: 20, activity: 1.55, formula: 'mifflin', goal: 'both', sel: defaultSel() },
+  customFoods: [], plan: DEFAULT_PLAN, planSeen: false, settings: { rest: 90, auto: true, cup: 250, waterSel: { k: 'top' } }, workouts: [], meals: [], body: [], water: {},
 };
 // Garante o formato atual (também usado ao importar backups e ao migrar dados antigos).
 function normalize(s) {
-  const out = { ...structuredClone(DEFAULT), ...s, profile: { ...DEFAULT.profile, ...(s.profile || {}) }, settings: { ...DEFAULT.settings, ...(s.settings || {}) } };
+  const out = { ...structuredClone(DEFAULT), ...s, profile: { ...structuredClone(DEFAULT.profile), ...migrateProfile(s.profile || {}) }, settings: { ...DEFAULT.settings, ...(s.settings || {}) } };
   if (!s.plan || !Array.isArray(s.plan.sessions)) {
     // dados antigos: o plano era fixo, e exercícios próprios ficavam em customExercises
     out.plan = structuredClone(DEFAULT_PLAN);
@@ -77,13 +77,13 @@ const ui = {
   tab: 'treino', sub: '', focus: null, ss: {}, tech: 'normal', parts: null, dead: false, openGoal: null,
   date: today(), session: defaultSession(today()), ex: '', kg: '', reps: '', rir: '1',
   dietDate: today(), meal: 'Almoço', food: FOODS[0].id, grams: '',
-  bodyDate: today(), bodyW: '', bodyBf: '',
+  bodyDate: today(), bodyW: '', bodyBf: '', waterDate: today(), openDiet: null,
 };
 
 const allFoods = () => [...FOODS, ...state.customFoods];
 
 /* ---------- navegação ---------- */
-const TABS = [['treino', '🏋️ Treino'], ['dieta', '🍽️ Dieta'], ['corpo', '📈 Corpo'], ['config', '⚙️ Dados']];
+const TABS = [['treino', '🏋️ Treino'], ['dieta', '🍽️ Dieta'], ['agua', '💧 Água'], ['corpo', '📈 Corpo'], ['config', '⚙️ Dados']];
 function renderNav() {
   const nav = document.getElementById('nav'); nav.replaceChildren();
   for (const [id, label] of TABS) nav.append(h('button', { class: ui.tab === id ? 'on' : '', onclick: () => { ui.tab = id; render(); window.scrollTo(0, 0); } }, label));
@@ -91,7 +91,7 @@ function renderNav() {
 function render() {
   renderNav();
   const app = document.getElementById('app'); app.replaceChildren();
-  ({ treino: viewTreino, dieta: viewDieta, corpo: viewCorpo, config: viewConfig })[ui.tab](app);
+  ({ treino: viewTreino, dieta: viewDieta, agua: viewAgua, corpo: viewCorpo, config: viewConfig })[ui.tab](app);
   if (ui.focus) { document.querySelector(ui.focus)?.focus(); ui.focus = null; }
 }
 
@@ -589,13 +589,66 @@ function viewDieta(app) {
   app.append(customFoodCard());
 }
 
+const sgn = (v) => (v > 0 ? '+' : v < 0 ? '−' : '');
+const pctTxt = (v) => `${sgn(v)}${n1(Math.abs(v))}%`;
+
 function profileCard(p, t) {
-  const field = (label, key, opts = {}) => h('div', {}, h('label', {}, label),
+  const G = GOALS[t.goal];
+  const field = (label, key) => h('div', {}, h('label', {}, label),
     h('input', { type: 'text', inputmode: 'decimal', value: String(p[key]).replace('.', ','), onchange: (e) => {
-      const v = num(e.target.value); if (Number.isFinite(v) && v >= (opts.min ?? 0)) { p[key] = v; save(); }
+      const v = num(e.target.value); if (Number.isFinite(v) && v >= 0) { p[key] = v; save(); }
       render(); } }));
   const lbm = leanMass(p.weight, p.bf), mif = bmrMifflin(p), kat = bmrKatch(p);
-  const sign = p.adj >= 0 ? '+' : '−';
+  const baseLbl = G.protein.base === 'lbm' ? 'de massa magra' : 'de peso';
+  const rangeBW = (kind) => G[kind].range.map((x) => presetAmount(p, kind, x, t.kcal) / p.weight);
+
+  // caixa expansível: faixa de referência, opções prontas (mínimo / recomendado / máximo) e "Outro" livre
+  const box = (kind, title, summary, optText, other) => {
+    const spec = G[kind];
+    const sel = p.sel[kind];
+    const isOther = sel.k === 'other';
+    const set = (s) => { p.sel[kind] = s; ui.openDiet = kind; save(); render(); };
+    return h('details', { class: 'dbox', open: ui.openDiet === kind, 'data-box': kind,
+      ontoggle: (e) => { if (e.target.open) ui.openDiet = kind; else if (ui.openDiet === kind) ui.openDiet = null; } },
+      h('summary', {}, h('b', {}, title), ' · ', summary),
+      h('p', { class: 'muted' }, spec.src),
+      spec.opts.map((op) => h('button', { class: !isOther && sel.k === op.k ? 'opt on' : 'opt', 'data-opt': `${kind}:${op.k}`, onclick: () => set({ k: op.k }) },
+        h('b', {}, op.label), h('span', { class: 'muted' }, optText(op)))),
+      h('button', { class: isOther ? 'opt on' : 'opt', 'data-opt': `${kind}:other`, onclick: () => { if (!isOther) set({ k: 'other', v: other.def() }); } },
+        h('b', {}, 'Outro'), h('span', { class: 'muted' }, 'valor livre')),
+      isOther ? h('div', {},
+        h('label', {}, other.label),
+        h('input', { type: 'text', inputmode: 'decimal', 'data-other': kind, value: String(sel.v).replace('.', ','),
+          onchange: (e) => { const v = num(e.target.value); if (Number.isFinite(v)) set({ k: 'other', v }); } }),
+        other.warn(Number(sel.v)) ? h('p', { class: 'muted' }, '⚠️ ' + other.warn(Number(sel.v))) : null) : null);
+  };
+
+  const calBox = box('cal', 'Calorias', `${n0(t.kcal)} kcal (${pctTxt(t.adj)})`,
+    (op) => `${pctTxt(op.v)} · ${n0(t.tdee * (1 + op.v / 100))} kcal`,
+    { label: '% sobre o gasto total (negativo = déficit)', def: () => Math.round(t.adj * 10) / 10,
+      warn: (v) => (v < G.cal.range[0] || v > G.cal.range[1] ? `fora da faixa de referência (${pctTxt(G.cal.range[0])} a ${pctTxt(G.cal.range[1])})` : '') });
+  const protBox = box('protein', 'Proteína', `${n0(t.protein)} g (${n1(t.protein / p.weight)} g/kg de peso)`,
+    (op) => { const g = presetAmount(p, 'protein', op.v, t.kcal); return G.protein.base === 'bw' ? `${n1(op.v)} g/kg · ${n0(g)} g` : `${n1(op.v)} g/kg ${baseLbl} · ${n0(g)} g (${n1(g / p.weight)} g/kg de peso)`; },
+    { label: 'g por kg de peso corporal', def: () => Math.round((t.protein / p.weight) * 10) / 10,
+      warn: (v) => { const r = rangeBW('protein'); return v < r[0] - 0.05 || v > r[1] + 0.05 ? `fora da faixa de referência (${n1(r[0])}–${n1(r[1])} g/kg de peso)` : ''; } });
+  const fatBox = box('fat', 'Gordura', `${n0(t.fat)} g (${n0(((t.fat * 9) / t.kcal) * 100)}% das calorias)`,
+    (op) => { const g = presetAmount(p, 'fat', op.v, t.kcal); return G.fat.unit === 'pct' ? `${n1(op.v)}% das calorias · ${n0(g)} g` : `${n1(op.v)} g/kg · ${n0(g)} g`; },
+    { label: 'g por kg de peso corporal', def: () => Math.round((t.fat / p.weight) * 100) / 100,
+      warn: (v) => { const r = rangeBW('fat'); return v < r[0] - 0.02 || v > r[1] + 0.02 ? `fora da faixa de referência (${n1(r[0])}–${n1(r[1])} g/kg de peso)` : ''; } });
+
+  // ritmo estimado de variação de peso, comparado com a referência do objetivo
+  let rate = 'Estimativa: peso estável.';
+  if (Math.abs(t.weekly) >= 0.005) {
+    rate = `Estimativa: ${t.weekly > 0 ? 'ganho' : 'perda'} de ~${n1(Math.abs(t.weekly))} kg por semana (${n1(Math.abs(t.weeklyPct))}% do peso).`;
+    if (G.rateRange) {
+      const dirOk = G.rateLabel === 'ganho' ? t.weekly >= 0 : t.weekly <= 0;
+      const a = Math.abs(t.weeklyPct), ok = dirOk && a >= G.rateRange[0] - 0.05 && a <= G.rateRange[1] + 0.05;
+      rate += ` ${ok ? '✓ Dentro' : '⚠️ Fora'} da referência de ${n1(G.rateRange[0])}–${n1(G.rateRange[1])}% do peso por semana.`;
+    }
+  }
+
+  const pv = selValue(t.goal, 'protein', p.sel.protein), fv = selValue(t.goal, 'fat', p.sel.fat);
+  const protOther = p.sel.protein.k === 'other', fatOther = p.sel.fat.k === 'other';
   return h('div', { class: 'card' }, h('h2', {}, 'Meta e cálculo'),
     h('div', { class: 'row' },
       h('div', {}, h('label', {}, 'Sexo'), h('select', { value: p.sex, onchange: (e) => { p.sex = e.target.value; save(); render(); } }, h('option', { value: 'm' }, 'Masculino'), h('option', { value: 'f' }, 'Feminino'))),
@@ -608,9 +661,16 @@ function profileCard(p, t) {
     h('select', { value: p.formula, onchange: (e) => { p.formula = e.target.value; save(); render(); } },
       h('option', { value: 'mifflin' }, 'Mifflin-St Jeor (não depende do % de gordura)'),
       h('option', { value: 'katch' }, 'Katch-McArdle (usa massa magra)')),
-    h('div', { class: 'row' }, field('Ajuste calórico (%)', 'adj', { min: -100 }), field('Proteína (g/kg)', 'protein'), field('Gordura (g/kg)', 'fat')),
-    h('div', { class: 'hint' },
-      `Meta: ${n0(t.kcal)} kcal · P ${n0(t.protein)} g · C ${n0(t.carbs)} g · G ${n0(t.fat)} g`),
+
+    h('label', {}, 'Objetivo'),
+    h('div', { class: 'goals' }, Object.entries(GOALS).map(([k, gg]) =>
+      h('button', { class: p.goal === k ? 'opt on' : 'opt', 'data-goal-opt': k, onclick: () => {
+        if (p.goal !== k) { p.goal = k; p.sel = defaultSel(); ui.openDiet = null; save(); render(); }
+      } }, h('b', {}, gg.label)))),
+    h('p', { class: 'muted' }, `${G.desc} Abra cada item para ver a faixa de referência, escolher uma opção ou digitar outro valor.`),
+    calBox, protBox, fatBox,
+    h('div', { class: 'hint' }, `Meta: ${n0(t.kcal)} kcal · P ${n0(t.protein)} g · C ${n0(t.carbs)} g · G ${n0(t.fat)} g`, h('div', {}, rate)),
+
     h('details', { style: 'margin-top:10px' }, h('summary', {}, 'Ver cada cálculo'),
       h('ol', { class: 'calc' },
         h('li', {}, `Massa magra = ${n1(p.weight)} × (1 − ${n1(p.bf)}/100) = ${n1(lbm)} kg`),
@@ -618,11 +678,16 @@ function profileCard(p, t) {
         h('li', {}, `TMB Katch-McArdle = 370 + 21,6 × ${n1(lbm)} = ${n0(kat)} kcal`),
         h('li', {}, `Usada: ${p.formula === 'katch' ? 'Katch-McArdle' : 'Mifflin-St Jeor'} → ${n0(t.bmr)} kcal`),
         h('li', {}, `Gasto total = ${n0(t.bmr)} × ${String(p.activity).replace('.', ',')} = ${n0(t.tdee)} kcal`),
-        h('li', {}, `Meta = ${n0(t.tdee)} × (1 ${sign} ${Math.abs(p.adj)}%) = ${n0(t.kcal)} kcal`),
-        h('li', {}, `Proteína = ${String(p.protein).replace('.', ',')} g/kg × ${n1(p.weight)} kg = ${n0(t.protein)} g (${n0(t.protein * 4)} kcal)`),
-        h('li', {}, `Gordura = ${String(p.fat).replace('.', ',')} g/kg × ${n1(p.weight)} kg = ${n0(t.fat)} g (${n0(t.fat * 9)} kcal)`),
-        h('li', {}, `Carboidrato = (${n0(t.kcal)} − ${n0(t.protein * 4)} − ${n0(t.fat * 9)}) ÷ 4 = ${n0(t.carbs)} g`)),
-      h('p', { class: 'muted' }, 'Referências usadas como ponto de partida (citadas de memória — confira as fontes antes de decidir): Mifflin et al., Am J Clin Nutr, 1990; equação de Katch-McArdle; Morton et al., Br J Sports Med, 2018 (proteína ≈ 1,6 g/kg como patamar de ganho, até ~2,2 g/kg no limite superior); Jäger et al., ISSN position stand, 2017 (1,4–2,0 g/kg). Déficit moderado com proteína alta e treino de força é a abordagem usual de recomposição, mas a resposta é individual: ajuste pelo peso e pelo desempenho nas próximas semanas.')));
+        h('li', {}, `Calorias = ${n0(t.tdee)} × (1 ${t.adj >= 0 ? '+' : '−'} ${n1(Math.abs(t.adj))}%) = ${n0(t.kcal)} kcal`),
+        h('li', {}, protOther || G.protein.base === 'bw'
+          ? `Proteína = ${n1(protOther ? pv : pv)} g/kg de peso × ${n1(p.weight)} kg = ${n0(t.protein)} g (${n0(t.protein * 4)} kcal)`
+          : `Proteína = ${n1(pv)} g/kg de massa magra × ${n1(lbm)} kg = ${n0(t.protein)} g (${n0(t.protein * 4)} kcal)`),
+        h('li', {}, !fatOther && G.fat.unit === 'pct'
+          ? `Gordura = ${n1(fv)}% × ${n0(t.kcal)} kcal ÷ 9 = ${n0(t.fat)} g (${n0(t.fat * 9)} kcal)`
+          : `Gordura = ${n1(fv)} g/kg × ${n1(p.weight)} kg = ${n0(t.fat)} g (${n0(t.fat * 9)} kcal)`),
+        h('li', {}, `Carboidrato = (${n0(t.kcal)} − ${n0(t.protein * 4)} − ${n0(t.fat * 9)}) ÷ 4 = ${n0(t.carbs)} g`),
+        h('li', {}, `Variação estimada = (${n0(t.kcal)} − ${n0(t.tdee)}) × 7 ÷ 7.700 kcal/kg = ${n1(t.weekly)} kg/semana`)),
+      h('p', { class: 'muted' }, 'Referências (resumos consultados em nov/2026): Morton et al., Br J Sports Med, 2018; Jäger et al., ISSN position stand, J Int Soc Sports Nutr, 2017; Helms, Aragon & Fitschen, J Int Soc Sports Nutr, 2014; Iraki et al., Sports, 2019; Barakat et al., Strength Cond J, 2020 (recomposição); Mifflin et al., Am J Clin Nutr, 1990; equação de Katch-McArdle; IOM, faixas de distribuição de macronutrientes. São referências gerais para adultos saudáveis que treinam força e não substituem a orientação de um nutricionista ou médico. A resposta é individual: acompanhe peso e desempenho nas próximas semanas e ajuste.')));
 }
 
 function customFoodCard() {
@@ -660,6 +725,142 @@ function chart(points, key, color) {
     mk('text', { x: 28, y: 156, fill: '#8b95a8', 'font-size': 10 }, fmtDate(pts[0].date)),
     mk('text', { x: 308, y: 156, fill: '#8b95a8', 'font-size': 10, 'text-anchor': 'end' }, fmtDate(pts[pts.length - 1].date)));
   return svg;
+}
+
+/* ---------- água ---------- */
+const fmtL = (ml) => `${(ml / 1000).toLocaleString('pt-BR', { minimumFractionDigits: 1, maximumFractionDigits: 2 })} L`;
+const waterDay = (d) => state.water[d] || { log: [], pre: null, post: null };
+const ensureDay = (d) => (state.water[d] = state.water[d] || { log: [], pre: null, post: null });
+const shiftDate = (d, n) => { const x = new Date(d + 'T12:00:00'); x.setDate(x.getDate() + n); return x.toLocaleDateString('sv-SE'); };
+const SVGNS = 'http://www.w3.org/2000/svg';
+const S = (tag, attrs = {}, ...kids) => {
+  const e = document.createElementNS(SVGNS, tag);
+  for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
+  kids.flat(Infinity).forEach((c) => e.append(c.nodeType ? c : document.createTextNode(String(c))));
+  return e;
+};
+
+// Meta base: topo da faixa (padrão), mínimo da faixa ou valor livre
+function waterBase() {
+  const t = targets(state.profile);
+  const wp = waterPlan(t.tdee);
+  const sel = state.settings.waterSel || { k: 'top' };
+  const base = sel.k === 'low' ? wp.low : sel.k === 'other' && sel.v > 0 ? Math.round(sel.v * 1000) : wp.high;
+  return { t, wp, sel, base };
+}
+
+function bottle(pct, onTap, label) {
+  const H = 232, TOP = 52;
+  const path = 'M48 20 L72 20 L72 38 C72 52 100 56 100 82 L100 220 Q100 232 88 232 L32 232 Q20 232 20 220 L20 82 C20 56 48 52 48 38 Z';
+  const y = H - Math.min(1, pct) * (H - TOP);
+  const fill = S('g', { class: 'wfill', style: `transform:translateY(${H}px)` },
+    S('path', { class: 'wave', d: 'M-60 6 Q-45 -2 -30 6 T0 6 T30 6 T60 6 T90 6 T120 6 T150 6 T180 6 V260 H-60 Z', fill: 'var(--acc2)', opacity: '.92' }));
+  const svg = S('svg', { viewBox: '0 0 120 240', class: 'bottle-svg', role: 'img', 'aria-label': label },
+    S('defs', {}, S('clipPath', { id: 'bclip' }, S('path', { d: path }))),
+    S('path', { d: path, fill: 'var(--card2)' }),
+    S('g', { 'clip-path': 'url(#bclip)' }, fill),
+    S('path', { d: path, fill: 'none', stroke: 'var(--muted)', 'stroke-width': 3, 'stroke-linejoin': 'round' }),
+    S('rect', { x: 45, y: 3, width: 30, height: 16, rx: 4, fill: 'var(--muted)' }),
+    S('text', { x: 60, y: 150, 'text-anchor': 'middle', 'font-size': 22, 'font-weight': 700, fill: '#fff', stroke: 'rgba(0,0,0,.4)', 'stroke-width': 3, 'paint-order': 'stroke' }, `${Math.round(pct * 100)}%`));
+  requestAnimationFrame(() => requestAnimationFrame(() => { fill.style.transform = `translateY(${y}px)`; }));
+  return h('button', { class: 'bottle', 'aria-label': label, 'data-bottle': '1', onclick: onTap }, svg);
+}
+
+function weekChart(endDate, goalNow) {
+  const days = Array.from({ length: 7 }, (_, i) => shiftDate(endDate, i - 6));
+  const rows = days.map((d) => { const r = waterDay(d); return { d, ml: r.log.reduce((a, e) => a + e.ml, 0), goal: r.goal || goalNow }; });
+  const max = Math.max(...rows.map((r) => Math.max(r.ml, r.goal)), 1);
+  const W = 320, Hh = 130, bw = 28, gap = (W - 7 * bw) / 8, base = 105;
+  const sc = (ml) => (ml / max) * 90;
+  const els = [];
+  rows.forEach((r, i) => {
+    const x = gap + i * (bw + gap), hgt = sc(r.ml);
+    els.push(S('rect', { x, y: base - hgt, width: bw, height: Math.max(hgt, 1), rx: 5, fill: r.ml >= r.goal && r.ml > 0 ? 'var(--acc)' : 'var(--acc2)', opacity: r.ml ? 1 : 0.25 }));
+    els.push(S('text', { x: x + bw / 2, y: 122, 'text-anchor': 'middle', 'font-size': 11, fill: r.d === endDate ? 'var(--text)' : 'var(--muted)' }, DAYS[weekday(r.d)].slice(0, 3)));
+    if (r.ml) els.push(S('text', { x: x + bw / 2, y: base - hgt - 4, 'text-anchor': 'middle', 'font-size': 10, fill: 'var(--muted)' }, (r.ml / 1000).toLocaleString('pt-BR', { maximumFractionDigits: 1 })));
+  });
+  const gy = base - sc(goalNow);
+  els.push(S('line', { x1: 0, x2: W, y1: gy, y2: gy, stroke: 'var(--warn)', 'stroke-width': 1, 'stroke-dasharray': '4 4' }));
+  return S('svg', { viewBox: `0 0 ${W} ${Hh}`, class: 'chart', role: 'img', 'aria-label': 'Água nos últimos 7 dias' }, els);
+}
+
+function viewAgua(app) {
+  const { t, wp, sel, base } = waterBase();
+  const d = ui.waterDate;
+  const day = waterDay(d);
+  const sw = sweatRefill(day.pre, day.post);
+  const goal = base + sw.ml;
+  const total = day.log.reduce((a, e) => a + e.ml, 0);
+  const pct = goal > 0 ? total / goal : 0;
+  const cup = state.settings.cup;
+  const add = (ml) => {
+    if (!(ml > 0 && ml <= 5000)) return toast('Informe um volume entre 1 e 5000 mL');
+    const dd = ensureDay(d);
+    dd.log.push({ id: uid(), t: d === today() ? new Date().toTimeString().slice(0, 5) : '', ml: Math.round(ml) });
+    dd.goal = goal; save(); render();
+  };
+
+  app.append(h('h1', {}, 'Água'));
+  app.append(h('div', { class: 'card' }, h('div', { class: 'row' },
+    h('button', { class: 'fixed', 'aria-label': 'Dia anterior', onclick: () => { ui.waterDate = shiftDate(d, -1); render(); } }, '‹'),
+    h('input', { type: 'date', value: d, onchange: (e) => { ui.waterDate = e.target.value && e.target.value <= today() ? e.target.value : today(); render(); } }),
+    h('button', { class: 'fixed', 'aria-label': 'Próximo dia', disabled: d >= today(), onclick: () => { ui.waterDate = shiftDate(d, 1); render(); } }, '›'))));
+
+  app.append(h('div', { class: 'card water' },
+    bottle(pct, () => add(cup), `Adicionar ${cup} mL`),
+    h('div', { class: 'wstats' },
+      h('div', { class: 'big', 'data-water-total': '1' }, fmtL(total)),
+      h('div', { class: 'muted', 'data-water-goal': '1' }, `de ${fmtL(goal)} · ${Math.round(pct * 100)}%`),
+      pct >= 1 ? h('div', { class: 'hint' }, '🎉 Meta do dia batida!') : h('div', { class: 'muted' }, `Faltam ${fmtL(goal - total)}`),
+      h('div', { class: 'muted' }, `Toque na garrafa: +${cup} mL`))));
+
+  const mlInp = h('input', { type: 'text', inputmode: 'numeric', placeholder: 'mL (ex.: 350)', 'data-ml': '1' });
+  app.append(h('div', { class: 'card' }, h('h2', {}, 'Adicionar'),
+    h('div', { class: 'chips' }, [150, 200, 250, 300, 500].map((ml) => h('button', { class: 'chip', 'data-add-ml': ml, onclick: () => add(ml) }, `+${ml} mL`))),
+    h('div', { class: 'row', style: 'margin-top:10px' }, mlInp, h('button', { class: 'fixed', onclick: () => add(parseInt(mlInp.value, 10)) }, 'Adicionar')),
+    h('div', { class: 'row', style: 'margin-top:6px' },
+      h('div', {}, h('label', {}, 'Copo padrão (toque na garrafa)'),
+        h('select', { value: String(cup), 'data-cup': '1', onchange: (e) => { state.settings.cup = parseInt(e.target.value, 10); save(); render(); } },
+          [150, 200, 250, 300, 350, 500].map((v) => h('option', { value: String(v) }, `${v} mL`)))),
+      h('button', { class: 'ghost fixed', style: 'align-self:flex-end', disabled: !day.log.length, onclick: () => { day.log.pop(); save(); render(); } }, '↩︎ Desfazer último'))));
+
+  // meta: faixa calculada pelo gasto energético; padrão = topo da faixa
+  const setSel = (s) => { state.settings.waterSel = s; save(); render(); };
+  const otherSel = sel.k === 'other';
+  app.append(h('div', { class: 'card' }, h('h2', {}, 'Meta do dia'),
+    h('p', { class: 'muted' }, `Faixa para você: ${fmtL(wp.low)} a ${fmtL(wp.high)} de líquidos por dia, calculada pelo seu gasto energético (${n0(t.tdee)} kcal, o mesmo da aba Dieta). Por padrão usamos o topo da faixa.`),
+    h('button', { class: sel.k === 'top' ? 'opt on' : 'opt', 'data-wopt': 'top', onclick: () => setSel({ k: 'top' }) }, h('b', {}, 'Topo da faixa'), h('span', { class: 'muted' }, `${fmtL(wp.high)} · recomendado`)),
+    h('button', { class: sel.k === 'low' ? 'opt on' : 'opt', 'data-wopt': 'low', onclick: () => setSel({ k: 'low' }) }, h('b', {}, 'Mínimo da faixa'), h('span', { class: 'muted' }, fmtL(wp.low))),
+    h('button', { class: otherSel ? 'opt on' : 'opt', 'data-wopt': 'other', onclick: () => { if (!otherSel) setSel({ k: 'other', v: Math.round(base / 100) / 10 }); } }, h('b', {}, 'Outro'), h('span', { class: 'muted' }, 'valor livre')),
+    otherSel ? h('div', {}, h('label', {}, 'Meta em litros'),
+      h('input', { type: 'text', inputmode: 'decimal', 'data-wother': '1', value: String(sel.v).replace('.', ','), onchange: (e) => { const v = num(e.target.value); if (v > 0 && v <= 10) setSel({ k: 'other', v }); } })) : null,
+    sw.ml ? h('p', { class: 'muted' }, `Hoje a meta inclui +${fmtL(sw.ml)} de reposição do treino (${fmtL(base)} + ${fmtL(sw.ml)}).`) : null,
+    h('details', { style: 'margin-top:10px' }, h('summary', {}, 'Como calculamos'),
+      h('ol', { class: 'calc' },
+        h('li', {}, `Gasto total (o mesmo da aba Dieta) = ${n0(t.tdee)} kcal`),
+        h('li', {}, `Água total (bebidas + alimentos) = ${n0(t.tdee)} × 1,0 a 1,4 mL/kcal = ${n0(wp.totalLow)} a ${n0(wp.totalHigh)} mL`),
+        h('li', {}, `Parte que vem de líquidos (~81%) = ${n0(wp.low)} a ${n0(wp.high)} mL`),
+        h('li', {}, `Meta = topo da faixa = ${n0(wp.high)} mL (arredondado para 50 mL)`)),
+      h('p', { class: 'muted' }, 'Referências (resumos consultados em nov/2026): ~1 mL por kcal de gasto (NRC, citado em Sawka et al., Human water needs); ingestão adequada de água total de 3,7 L (homens) e 2,7 L (mulheres) de 19 a 30 anos, com cerca de 81% vindo de líquidos (IOM, 2005); EFSA, 2010: 2,5 L e 2,0 L; ACSM, 2007, para exercício. São valores gerais para adultos saudáveis em clima ameno: calor, doença, gestação e medicamentos mudam a necessidade. Urina amarelo-claro costuma indicar boa hidratação.'))));
+
+  // treino: reposição por pesagem (ACSM)
+  const w = state.profile.weight;
+  const wInp = (key, ph) => h('input', { type: 'text', inputmode: 'decimal', placeholder: ph, 'data-w': key, value: day[key] ? String(day[key]).replace('.', ',') : '',
+    onchange: (e) => { const v = num(e.target.value); const dd = ensureDay(d); dd[key] = v > 0 && v < 400 ? v : null; save(); render(); } });
+  app.append(h('div', { class: 'card' }, h('h2', {}, 'Treino de hoje'),
+    h('p', { class: 'muted' }, `Antes do treino: cerca de ${n0(w * WATER.preMlPerKg[0])} a ${n0(w * WATER.preMlPerKg[1])} mL (5–7 mL/kg), em goles, pelo menos 4 h antes (topo: ${n0(w * WATER.preMlPerKg[1])} mL). Depois, pese-se de novo para saber quanto repor.`),
+    h('div', { class: 'row' }, h('div', {}, h('label', {}, 'Peso antes (kg)'), wInp('pre', 'ex.: 75,0')), h('div', {}, h('label', {}, 'Peso depois (kg)'), wInp('post', 'ex.: 74,2'))),
+    sw.ml ? h('div', { class: 'hint', 'data-refill': '1' }, `Perda de ${n1(sw.loss)} kg (${n1(sw.pct)}% do peso) → repor ${fmtL(sw.ml)} (1,5 L por kg, topo da faixa de 1,25–1,5 L da ACSM). Já somado à meta de hoje.`) : null,
+    sw.over ? h('p', { class: 'muted' }, '⚠️ Perda acima de 2% do peso: a ACSM recomenda evitar. Beba mais durante o treino e reponha com atenção.') : null));
+
+  app.append(h('div', { class: 'card' }, h('h2', {}, 'Últimos 7 dias (litros)'), weekChart(d, goal),
+    h('p', { class: 'muted' }, 'Linha tracejada = meta de hoje; barras verdes = dia em que a meta foi batida.')));
+
+  app.append(h('div', { class: 'card' }, h('h2', {}, `Registros de ${fmtDate(d)}`),
+    day.log.length ? [...day.log].reverse().map((e) => h('div', { class: 'item' },
+      h('div', { class: 'l' }, `💧 ${e.ml} mL`, e.t ? h('span', { class: 'tag' }, e.t) : null),
+      h('button', { class: 'ghost danger', 'aria-label': 'Remover registro', onclick: () => { day.log = day.log.filter((x) => x.id !== e.id); save(); render(); } }, '✕')))
+      : h('p', { class: 'muted' }, 'Nenhum registro neste dia.')));
 }
 
 function viewCorpo(app) {
