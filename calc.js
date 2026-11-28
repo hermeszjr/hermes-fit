@@ -51,3 +51,17 @@ export function suggestNext(sets, { lower = false, top = 12, bottom = 8 } = {}) 
   if (best >= top) return { kg: maxKg + (lower ? 5 : 2.5), reps: bottom, up: true };
   return { kg: maxKg, reps: best + 1, up: false };
 }
+
+// Agrupa exercícios consecutivos unidos por "linkNext" (nome do exercício = unido ao PRÓXIMO da lista).
+// Grupo de 1 = exercício normal; 2 = biset; 3 = tri-set; 4+ = giant set.
+export function groupsOf(exercises, linkNext = []) {
+  const links = new Set(linkNext);
+  const out = [];
+  let cur = [];
+  exercises.forEach((x, i) => {
+    cur.push(x);
+    if (!(links.has(x) && i < exercises.length - 1)) { out.push(cur); cur = []; }
+  });
+  return out;
+}
+export const ssLabel = (n) => (n === 2 ? 'Biset' : n === 3 ? 'Tri-set' : 'Giant set');

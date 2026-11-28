@@ -12,7 +12,7 @@ const TEMPLATE = [
 
 // semana: 0 = domingo ... 6 = sábado; null = descanso
 export const DEFAULT_PLAN = {
-  sessions: TEMPLATE.map(([id, name, exercises]) => ({ id, name, exercises: [...exercises] })),
+  sessions: TEMPLATE.map(([id, name, exercises]) => ({ id, name, exercises: [...exercises], linkNext: [] })),
   week: { 0: null, 1: 'Push', 2: 'Pull', 3: 'Legs', 4: null, 5: 'Torso', 6: 'Limbs' },
 };
 

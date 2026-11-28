@@ -42,3 +42,7 @@ nav#nav button.on { color: var(--acc); }
 #toast.on { opacity: 1; }
 svg.chart { width: 100%; height: 160px; display: block; }
 @media (min-width: 700px) { #app { padding-bottom: 120px; } }
+
+.item.ss { border-left: 3px solid var(--acc); padding-left: 10px; }
+button.ghost.on { color: var(--acc); background: rgba(52, 211, 153, .15); }
+button:disabled { opacity: .35; cursor: default; }
