@@ -1,6 +1,7 @@
 import { ACTIVITY, GOALS, estimateBf, bfOf, defaultSel, selValue, migrateProfile, presetAmount, WATER, waterPlan, sweatRefill, targets, macrosOf, sumMacros, suggestNext, volume, leanMass, bmrMifflin, bmrKatch, groupsOf, ssLabel, TECHS, describeSet, shortSet, goalText, fmtClock } from './calc.js';
 import { FOODS } from './foods.js';
 import { TACO_RAW } from './foods-taco.js';
+import { parseProtocol, toPlan, toSel, TEMPLATE } from './protocol.js';
 import { DEFAULT_PLAN, DAYS, LOWER_RE } from './plan.js';
 
 /* ---------- utilidades ---------- */
@@ -34,7 +35,7 @@ function toast(msg) {
 /* ---------- estado ---------- */
 const DEFAULT = {
   profile: { sex: 'm', age: 25, height: 175, weight: 75, bf: 0, bfManual: false, activity: 1.55, formula: 'mifflin', goal: 'both', sel: defaultSel() },
-  customFoods: [], plan: DEFAULT_PLAN, planSeen: false, settings: { rest: 90, auto: true, cup: 250, waterSel: { k: 'top' } }, workouts: [], meals: [], body: [], water: {},
+  customFoods: [], plan: DEFAULT_PLAN, planSeen: false, settings: { rest: 90, auto: true, cup: 250, waterSel: { k: 'top' } }, workouts: [], meals: [], body: [], water: {}, protocols: [],
 };
 // Garante o formato atual (também usado ao importar backups e ao migrar dados antigos).
 function normalize(s) {
@@ -78,7 +79,7 @@ const ui = {
   tab: 'treino', sub: '', focus: null, ss: {}, tech: 'normal', parts: null, dead: false, openGoal: null,
   date: today(), session: defaultSession(today()), ex: '', kg: '', reps: '', rir: '1',
   dietDate: today(), meal: 'Almoço', food: FOODS[0].id, grams: '', q: '', off: null,
-  bodyDate: today(), bodyW: '', bodyBf: '', waterDate: today(), openDiet: null,
+  bodyDate: today(), bodyW: '', bodyBf: '', waterDate: today(), openDiet: null, protoOpen: null,
 };
 
 const fold = (s) => String(s).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
@@ -121,15 +122,15 @@ async function offSearch(q) {
 }
 
 /* ---------- navegação ---------- */
-const TABS = [['treino', '🏋️ Treino'], ['dieta', '🍽️ Dieta'], ['agua', '💧 Água'], ['corpo', '📈 Corpo'], ['config', '⚙️ Dados']];
+const TABS = [['treino', '🏋️ Treino'], ['dieta', '🍽️ Dieta'], ['agua', '💧 Água'], ['protocolo', '📋 Protocolo'], ['corpo', '📈 Corpo'], ['config', '⚙️ Dados']];
 function renderNav() {
   const nav = document.getElementById('nav'); nav.replaceChildren();
-  for (const [id, label] of TABS) nav.append(h('button', { class: ui.tab === id ? 'on' : '', onclick: () => { ui.tab = id; render(); window.scrollTo(0, 0); } }, label));
+  for (const [id, label] of TABS) { const i = label.indexOf(' '); nav.append(h('button', { class: ui.tab === id ? 'on' : '', onclick: () => { ui.tab = id; render(); window.scrollTo(0, 0); } }, h('span', { class: 'ni' }, label.slice(0, i)), ' ', h('small', {}, label.slice(i + 1)))); }
 }
 function render() {
   renderNav();
   const app = document.getElementById('app'); app.replaceChildren();
-  ({ treino: viewTreino, dieta: viewDieta, agua: viewAgua, corpo: viewCorpo, config: viewConfig })[ui.tab](app);
+  ({ treino: viewTreino, dieta: viewDieta, agua: viewAgua, protocolo: viewProtocolo, corpo: viewCorpo, config: viewConfig })[ui.tab](app);
   if (ui.focus) { document.querySelector(ui.focus)?.focus(); ui.focus = null; }
 }
 
@@ -801,6 +802,89 @@ function chart(points, key, color) {
     mk('text', { x: 28, y: 156, fill: '#8b95a8', 'font-size': 10 }, fmtDate(pts[0].date)),
     mk('text', { x: 308, y: 156, fill: '#8b95a8', 'font-size': 10, 'text-anchor': 'end' }, fmtDate(pts[pts.length - 1].date)));
   return svg;
+}
+
+/* ---------- protocolo de coach ---------- */
+const downloadJson = (obj, name) => {
+  const a = h('a', { href: URL.createObjectURL(new Blob([JSON.stringify(obj, null, 2)], { type: 'application/json' })), download: name });
+  document.body.append(a); a.click(); a.remove();
+};
+function viewProtocolo(app) {
+  app.append(h('h1', {}, 'Protocolo'));
+  app.append(h('div', { class: 'card' }, h('h2', {}, 'Importar protocolo'),
+    h('p', { class: 'muted' }, 'Recebeu um protocolo do seu coach em PDF? Envie o PDF para o Claude no chat e peça um arquivo "hermes-protocolo". Depois escolha o arquivo .json abaixo: o app monta o protocolo com dieta, treino e suplementos.'),
+    h('input', { type: 'file', accept: 'application/json,.json', 'data-proto-file': '1', onchange: async (e) => {
+      const file = e.target.files[0]; if (!file) return;
+      try {
+        const p = parseProtocol(JSON.parse(await file.text()));
+        p.id = uid(); p.importado = today();
+        state.protocols.push(p); ui.protoOpen = p.id; save(); render(); toast('Protocolo importado');
+      } catch (err) { toast(err instanceof SyntaxError ? 'Arquivo inválido (não é JSON)' : err.message); }
+    } }),
+    h('button', { class: 'ghost', style: 'margin-top:8px', onclick: () => downloadJson(TEMPLATE, 'modelo-protocolo.hermes.json') }, 'Baixar arquivo de exemplo')));
+  if (!state.protocols.length) { app.append(h('div', { class: 'card' }, h('p', { class: 'muted' }, 'Nenhum protocolo importado ainda.'))); return; }
+  for (const p of state.protocols) app.append(protocolCard(p));
+}
+
+function protocolCard(p) {
+  const open = ui.protoOpen === p.id;
+  const t = targets(state.profile);
+  const mealMacros = (r) => sumMacros(r.itens.filter((i) => i.taco && i.gramas && tacoById.get('taco:' + i.taco)).map((i) => macrosOf(tacoById.get('taco:' + i.taco), i.gramas)));
+  const body = [];
+  if (p.notas) body.push(h('p', { class: 'muted' }, p.notas));
+
+  if (p.dieta) {
+    const d = p.dieta;
+    const alvo = [d.kcal && `${n0(d.kcal)} kcal`, d.proteina_g && `P ${n0(d.proteina_g)} g`, d.carbo_g && `C ${n0(d.carbo_g)} g`, d.gordura_g && `G ${n0(d.gordura_g)} g`].filter(Boolean).join(' · ');
+    body.push(h('h2', { style: 'margin-top:14px' }, 'Dieta'));
+    if (alvo) body.push(h('div', { class: 'hint' }, alvo));
+    if (d.kcal || d.proteina_g || d.gordura_g) body.push(h('button', { 'data-proto-diet': p.id, onclick: () => {
+      const sel = toSel(p, t.tdee, state.profile.weight);
+      if (!confirm('Usar kcal, proteína e gordura deste protocolo como suas metas? (o carboidrato é o que sobra das calorias)')) return;
+      state.profile.sel = { ...state.profile.sel, ...sel }; save(); toast('Metas atualizadas na aba Dieta');
+    } }, 'Usar estas metas na Dieta'));
+    for (const r of d.refeicoes) {
+      const m = mealMacros(r), reg = r.itens.filter((i) => i.taco && i.gramas && tacoById.get('taco:' + i.taco));
+      body.push(h('div', { class: 'item', style: 'display:block' },
+        h('div', { class: 'l' }, h('b', {}, r.nome), r.horario ? h('span', { class: 'tag', style: 'margin-left:8px' }, r.horario) : null),
+        r.itens.map((i) => h('div', { class: 'muted' }, `• ${i.alimento}${i.gramas ? ` — ${n0(i.gramas)} g` : ''}${i.obs ? ` (${i.obs})` : ''}`)),
+        r.observacoes ? h('div', { class: 'muted' }, r.observacoes) : null,
+        reg.length ? h('div', { class: 'muted' }, `Total (itens da TACO): ${n0(m.k)} kcal · P ${n1(m.p)} · C ${n1(m.c)} · G ${n1(m.f)}`) : null,
+        reg.length ? h('button', { class: 'ghost', 'data-proto-meal': r.nome, onclick: () => {
+          for (const i of reg) state.meals.push({ id: uid(), date: today(), meal: r.nome, foodId: 'taco:' + i.taco, g: i.gramas });
+          save(); toast('Refeição registrada hoje'); } }, 'Registrar hoje') : null));
+    }
+    if (d.observacoes) body.push(h('p', { class: 'muted' }, d.observacoes));
+  }
+
+  if (p.treino) {
+    body.push(h('h2', { style: 'margin-top:14px' }, 'Treino'));
+    for (const s of p.treino.sessoes) body.push(h('div', { class: 'item', style: 'display:block' }, h('b', {}, s.nome),
+      s.exercicios.map((e) => {
+        const reps = e.reps_min && e.reps_max ? `${e.reps_min}–${e.reps_max}` : e.reps_min || e.reps_max || '';
+        const det = [e.series && reps ? `${e.series}×${reps}` : e.series ? `${e.series} séries` : reps ? `${reps} reps` : '', e.rir != null ? `RIR ${e.rir}` : '', e.descanso_s ? `descanso ${fmtClock(e.descanso_s)}` : '', e.tecnica ? TECHS[e.tecnica] : '', e.ss ? 'biset com o próximo' : '', e.obs].filter(Boolean).join(' · ');
+        return h('div', { class: 'muted' }, `• ${e.nome}${det ? ` — ${det}` : ''}`);
+      })));
+    if (Object.keys(p.treino.semana).length) body.push(h('p', { class: 'muted' }, 'Semana: ' + Object.entries(p.treino.semana).map(([d, n]) => `${DAYS[d].slice(0, 3)} ${n}`).join(' · ')));
+    if (p.treino.observacoes) body.push(h('p', { class: 'muted' }, p.treino.observacoes));
+    body.push(h('button', { 'data-proto-plan': p.id, onclick: () => {
+      if (!confirm('Substituir seu plano de treino por este protocolo? O histórico de treinos é mantido.')) return;
+      const plan = toPlan(p, uid); state.plan = { ...state.plan, ...plan }; state.planSeen = true;
+      ui.session = defaultSession(ui.date); save(); toast('Plano de treino atualizado');
+    } }, 'Usar como meu plano de treino'));
+  }
+
+  if (p.suplementos.length) {
+    body.push(h('h2', { style: 'margin-top:14px' }, 'Suplementos'));
+    body.push(p.suplementos.map((s) => h('div', { class: 'muted' }, `• ${s.nome}${s.dose ? ` — ${s.dose}` : ''}${s.quando ? ` (${s.quando})` : ''}`)));
+  }
+  for (const o of p.outros) body.push(h('div', {}, h('h2', { style: 'margin-top:14px' }, o.titulo || 'Outros'), h('p', { class: 'muted' }, o.texto)));
+  body.push(h('button', { class: 'ghost danger', style: 'margin-top:14px', onclick: () => {
+    if (confirm(`Remover o protocolo "${p.nome}"?`)) { state.protocols = state.protocols.filter((x) => x.id !== p.id); save(); render(); }
+  } }, 'Remover protocolo'));
+
+  return h('div', { class: 'card', 'data-proto': p.id }, h('details', { open, ontoggle: (e) => { if (e.target.open) ui.protoOpen = p.id; else if (ui.protoOpen === p.id) ui.protoOpen = null; } },
+    h('summary', {}, h('b', {}, p.nome), p.coach ? ` · ${p.coach}` : '', h('div', { class: 'muted' }, `importado em ${fmtDate(p.importado)}${p.data ? ` · data do protocolo: ${p.data}` : ''}`)), body));
 }
 
 /* ---------- água ---------- */

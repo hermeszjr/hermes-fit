@@ -1,8 +1,8 @@
 // Service worker: guarda o app inteiro para funcionar sem internet.
 // Troque a versão abaixo a cada atualização dos arquivos para forçar o refresh do cache.
-const CACHE = 'hermes-fit-v12';
+const CACHE = 'hermes-fit-v15';
 const ASSETS = [
-  './', './index.html', './styles.css', './app.js', './calc.js', './foods.js', './foods-taco.js', './plan.js',
+  './', './index.html', './styles.css', './app.js', './calc.js', './foods.js', './foods-taco.js', './protocol.js', './plan.js',
   './manifest.webmanifest', './icons/icon-192.png', './icons/icon-512.png', './icons/apple-touch-icon.png'
 ];
 
