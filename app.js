@@ -1,7 +1,7 @@
 import { ACTIVITY, GOALS, estimateBf, bfOf, defaultSel, selValue, migrateProfile, presetAmount, WATER, waterPlan, sweatRefill, targets, macrosOf, sumMacros, suggestNext, volume, leanMass, bmrMifflin, bmrKatch, groupsOf, ssLabel, TECHS, describeSet, shortSet, goalText, fmtClock } from './calc.js';
 import { FOODS } from './foods.js';
 import { TACO_RAW } from './foods-taco.js';
-import { parseProtocol, toPlan, toSel, TEMPLATE } from './protocol.js';
+import { parseProtocol, toPlan, toSel, checkTaco, promptText, TEMPLATE } from './protocol.js';
 import { DEFAULT_PLAN, DAYS, LOWER_RE } from './plan.js';
 
 /* ---------- utilidades ---------- */
@@ -809,18 +809,32 @@ const downloadJson = (obj, name) => {
   const a = h('a', { href: URL.createObjectURL(new Blob([JSON.stringify(obj, null, 2)], { type: 'application/json' })), download: name });
   document.body.append(a); a.click(); a.remove();
 };
+const downloadText = (text, name) => {
+  const a = h('a', { href: URL.createObjectURL(new Blob([text], { type: 'text/plain;charset=utf-8' })), download: name });
+  document.body.append(a); a.click(); a.remove();
+};
 function viewProtocolo(app) {
   app.append(h('h1', {}, 'Protocolo'));
   app.append(h('div', { class: 'card' }, h('h2', {}, 'Importar protocolo'),
-    h('p', { class: 'muted' }, 'Recebeu um protocolo do seu coach em PDF? Envie o PDF para o Claude no chat e peça um arquivo "hermes-protocolo". Depois escolha o arquivo .json abaixo: o app monta o protocolo com dieta, treino e suplementos.'),
+    h('p', { class: 'muted' }, 'Recebeu um protocolo do seu coach em PDF? O Claude converte o PDF em um arquivo .json que este app entende. Depois é só escolher o arquivo abaixo: o app monta o protocolo com dieta, treino e suplementos.'),
     h('input', { type: 'file', accept: 'application/json,.json', 'data-proto-file': '1', onchange: async (e) => {
       const file = e.target.files[0]; if (!file) return;
       try {
         const p = parseProtocol(JSON.parse(await file.text()));
+        const dropped = checkTaco(p, (n) => tacoById.get('taco:' + n)?.name);
         p.id = uid(); p.importado = today();
-        state.protocols.push(p); ui.protoOpen = p.id; save(); render(); toast('Protocolo importado');
+        state.protocols.push(p); ui.protoOpen = p.id; save(); render();
+        toast(dropped ? `Protocolo importado (${dropped} código(s) de alimento ignorado(s) por não combinar)` : 'Protocolo importado');
       } catch (err) { toast(err instanceof SyntaxError ? 'Arquivo inválido (não é JSON)' : err.message); }
     } }),
+    h('h2', { style: 'margin-top:14px' }, 'Passo a passo'),
+    h('ol', { class: 'calc' },
+      h('li', {}, 'Baixe as instruções para o Claude e, se o protocolo tiver dieta, a lista de alimentos da TACO.'),
+      h('li', {}, 'No Claude, anexe o PDF do coach + esses arquivos e peça: "Siga as instruções do arquivo anexo e gere o protocolo".'),
+      h('li', {}, 'Baixe o arquivo .json que ele devolver e escolha-o acima.')),
+    h('div', { class: 'row' },
+      h('button', { 'data-dl-prompt': '1', onclick: () => downloadText(promptText(), 'instrucoes-claude-protocolo.md') }, '⬇️ Instruções para o Claude'),
+      h('button', { 'data-dl-taco': '1', onclick: () => downloadText('número;nome;kcal por 100 g\n' + TACO_RAW.map((r) => `${r[0]};${r[1]};${r[2]}`).join('\n'), 'alimentos-taco.txt') }, '⬇️ Lista de alimentos (TACO)')),
     h('button', { class: 'ghost', style: 'margin-top:8px', onclick: () => downloadJson(TEMPLATE, 'modelo-protocolo.hermes.json') }, 'Baixar arquivo de exemplo')));
   if (!state.protocols.length) { app.append(h('div', { class: 'card' }, h('p', { class: 'muted' }, 'Nenhum protocolo importado ainda.'))); return; }
   for (const p of state.protocols) app.append(protocolCard(p));

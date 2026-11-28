@@ -112,3 +112,72 @@ export function toSel(proto, tdee, weight) {
   if (d.gordura_g) sel.fat = { k: 'other', v: Math.round((d.gordura_g / weight) * 100) / 100 };
   return sel;
 }
+
+// Se o "taco" informado não combina com o nome do alimento, descarta o código (evita lançar o alimento errado).
+const fold = (s) => String(s).normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
+const words = (s) => fold(s).split(/[^a-z0-9]+/).filter((w) => w.length >= 4);
+export function checkTaco(proto, nameById) {
+  let dropped = 0;
+  for (const r of proto.dieta ? proto.dieta.refeicoes : []) for (const i of r.itens) {
+    if (!i.taco) continue;
+    const nm = nameById(i.taco);
+    const a = new Set(words(i.alimento));
+    if (!nm || !words(nm).some((w) => a.has(w))) { i.taco = null; dropped++; }
+  }
+  return dropped;
+}
+
+// Instruções para colar/anexar no Claude junto com o PDF do coach.
+export function promptText() {
+  return `# Instruções: converter o PDF do meu coach em protocolo para o app Hermes Fit
+
+Você vai ler o PDF anexado (protocolo de dieta e/ou treino) e devolver UM arquivo JSON no formato "hermes-protocolo" (versão 1), que eu vou importar no aplicativo. Se o PDF for escaneado, use OCR e confira os números. Se eu anexei também o arquivo "alimentos-taco.txt", use-o para preencher o campo "taco".
+
+## O que entregar
+1. O arquivo \`protocolo.hermes.json\` para eu baixar (se você não puder gerar arquivos, um único bloco de código JSON, sem texto dentro dele).
+2. Depois do arquivo, uma lista CURTA do que ficou de fora ou incerto (ex.: "dieta tem opção de dia de descanso, coloquei em outros"). Não faça perguntas antes de gerar: gere o melhor possível e liste as dúvidas no fim.
+
+## Regras gerais
+- Use SOMENTE o que está no PDF. Não invente alimentos, quantidades, exercícios, séries, doses nem metas. Campo sem informação: omita (não escreva null, "?" ou "N/A").
+- Mantenha os nomes como o coach escreveu (pode corrigir erros de OCR e acentos).
+- Números como número JSON (ponto decimal: 2.5), sem unidade dentro do valor.
+- Texto livre que não cabe nos campos (explicações, avisos, ciclagem, cardio, hidratação) vai em "notas" ou em "outros", sem resumir demais.
+- Não repita o mesmo conteúdo em dois lugares.
+
+## Formato
+Campos de topo: formato (sempre "hermes-protocolo"), versao (sempre 1), nome, coach, data (AAAA-MM-DD, se constar), notas.
+
+"dieta" (omita se o PDF não tiver dieta):
+- kcal, proteina_g, carbo_g, gordura_g: metas diárias, se o PDF as informar. Se der só em g/kg ou %, converta usando o peso/kcal do PDF; se não houver base para converter, deixe em "observacoes".
+- observacoes: texto geral da dieta.
+- refeicoes: lista em ordem do dia. Cada refeição: nome ("Café da manhã", "Almoço", "Lanche", "Pré-treino", "Pós-treino", "Jantar", "Ceia"), horario ("07:00", se houver), observacoes (opcional) e itens.
+- itens: alimento (nome como no PDF), gramas (número; só se o PDF der em gramas ou der a conversão — medida caseira sem conversão vai em "obs", ex.: "2 conchas"), obs (substituições e detalhes de preparo) e taco (opcional, veja abaixo).
+- Se o PDF traz várias opções por refeição (A/B/C), coloque a primeira em "itens" e as outras em "obs" do item ou em "observacoes" da refeição.
+- Se há dieta diferente para dia de treino e dia de descanso, ponha a de dia de treino em "dieta" e a outra em "outros" (titulo "Dieta do dia de descanso"), listando refeições e quantidades em texto.
+
+"taco" (opcional): número do alimento na Tabela TACO (arquivo alimentos-taco.txt, formato "número;nome;kcal por 100 g"). Use SOMENTE se houver correspondência clara (mesmo alimento e mesmo preparo: cru/cozido/grelhado). Na dúvida, omita. NUNCA chute o número: o app descarta códigos que não combinam com o nome, mas um número errado que combine por acaso lançaria o alimento errado.
+
+"treino" (omita se o PDF não tiver treino):
+- sessoes: cada uma com nome (ex.: "Treino A - Peito e tríceps", único em todo o arquivo) e exercicios na ordem do PDF.
+- Cada exercício: nome, series (inteiro), reps_min e reps_max (de "8-12": 8 e 12; de "10": 10 e 10; de "até a falha": omita e escreva em obs), rir (inteiro de 0 a 4, só se informado; "falha" = 0), descanso_s (em segundos: "1min30" = 90, "2 min" = 120), tecnica, obs.
+- tecnica só pode ser um destes valores: "drop" (drop set), "rp" (rest-pause), "cluster", "myo" (myo-reps), "backoff" (back-off set). Outras técnicas, tempo de execução, pausa no fim do movimento (dead stop), cadência ou dicas ficam em "obs".
+- Biset/tri-set/série combinada: no exercício que é executado em seguida com o PRÓXIMO da lista, use "superset_com_proximo": true. Tri-set: marque os dois primeiros. O último exercício do grupo não é marcado, e nunca marque o último exercício da sessão.
+- semana: dias em que cada sessão acontece, com as chaves seg, ter, qua, qui, sex, sab, dom e o nome EXATO da sessão (ex.: {"seg": "Treino A", "ter": "Treino B"}). Dia sem treino: omita a chave. Se o PDF não fixa dias, omita "semana".
+- observacoes: progressão de carga, deload, aquecimento e orientações gerais do treino.
+
+"suplementos": lista de nome, dose (texto, ex.: "5 g", "2 cápsulas") e quando (texto, ex.: "pós-treino").
+
+"outros": lista de {titulo, texto} para qualquer coisa que não coube: cardio, hidratação, sono, ciclagem de carboidrato, exames, regras de ajuste, contatos.
+
+## Conferência antes de entregar
+- O JSON é válido (aspas duplas, sem vírgula sobrando, sem comentários).
+- Quando o PDF dá kcal e macros e também as quantidades, confira se os itens aproximam as metas; se houver diferença grande, aponte na lista final (sem alterar os números do coach).
+- Nomes de sessões em "semana" existem em "sessoes".
+- Nada foi inventado: tudo vem do PDF.
+
+## Exemplo do formato (valores de exemplo, não use como conteúdo)
+\`\`\`json
+${JSON.stringify(TEMPLATE, null, 2)}
+\`\`\`
+`;
+}
