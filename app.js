@@ -1,5 +1,6 @@
 import { ACTIVITY, GOALS, estimateBf, bfOf, defaultSel, selValue, migrateProfile, presetAmount, WATER, waterPlan, sweatRefill, targets, macrosOf, sumMacros, suggestNext, volume, leanMass, bmrMifflin, bmrKatch, groupsOf, ssLabel, TECHS, describeSet, shortSet, goalText, fmtClock } from './calc.js';
 import { FOODS } from './foods.js';
+import { TACO_RAW } from './foods-taco.js';
 import { DEFAULT_PLAN, DAYS, LOWER_RE } from './plan.js';
 
 /* ---------- utilidades ---------- */
@@ -76,11 +77,48 @@ const defaultSession = (d) => {
 const ui = {
   tab: 'treino', sub: '', focus: null, ss: {}, tech: 'normal', parts: null, dead: false, openGoal: null,
   date: today(), session: defaultSession(today()), ex: '', kg: '', reps: '', rir: '1',
-  dietDate: today(), meal: 'Almoço', food: FOODS[0].id, grams: '',
+  dietDate: today(), meal: 'Almoço', food: FOODS[0].id, grams: '', q: '', off: null,
   bodyDate: today(), bodyW: '', bodyBf: '', waterDate: today(), openDiet: null,
 };
 
-const allFoods = () => [...FOODS, ...state.customFoods];
+const fold = (s) => String(s).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+const TACO = TACO_RAW.map(([n, name, k, p, c, f]) => ({ id: 'taco:' + n, name, k, p, c, f, src: 'TACO' }));
+const tacoById = new Map(TACO.map((x) => [x.id, x]));
+const foodById = (id) => tacoById.get(id) || state.customFoods.find((x) => x.id === id) || FOODS.find((x) => x.id === id);
+function searchFoods(q) {
+  const terms = fold(q).split(/\s+/).filter(Boolean);
+  if (!terms.length) return [];
+  const pool = [...state.customFoods, ...FOODS.map((x) => ({ ...x, src: 'Básico' })), ...TACO];
+  return pool.map((x) => ({ x, n: fold(x.name) })).filter(({ n }) => terms.every((t) => n.includes(t)))
+    .sort((a, b) => (b.n.startsWith(terms[0]) - a.n.startsWith(terms[0])) || a.n.length - b.n.length).slice(0, 8).map((r) => r.x);
+}
+
+/* ---------- busca na internet (Open Food Facts) ---------- */
+// Base colaborativa e aberta de produtos embalados. Limite do serviço: ~10 buscas por minuto, então só busca ao tocar no botão.
+const OFF = 'https://world.openfoodfacts.org';
+let lastOff = 0;
+const offFood = (p) => {
+  const n = p.nutriments || {};
+  const k = n['energy-kcal_100g'] ?? (n.energy_100g != null ? n.energy_100g / 4.184 : null);
+  if (!p.product_name || !Number.isFinite(k) || k < 0) return null;
+  const brand = (p.brands || '').split(',')[0].trim();
+  return { id: 'off:' + p.code, name: p.product_name.trim() + (brand ? ` — ${brand}` : ''), k: Math.round(k), p: +(n.proteins_100g || 0).toFixed(1), c: +(n.carbohydrates_100g || 0).toFixed(1), f: +(n.fat_100g || 0).toFixed(1), src: 'Open Food Facts' };
+};
+async function offSearch(q) {
+  const code = q.replace(/\s/g, '');
+  const fields = 'code,product_name,brands,nutriments';
+  const url = /^\d{8,14}$/.test(code)
+    ? `${OFF}/api/v2/product/${code}.json?fields=${fields}`
+    : `${OFF}/cgi/search.pl?search_terms=${encodeURIComponent(q)}&search_simple=1&action=process&json=1&page_size=12&lc=pt&fields=${fields}`;
+  const ctl = new AbortController(); const to = setTimeout(() => ctl.abort(), 10000);
+  try {
+    const res = await fetch(url, { signal: ctl.signal });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const data = await res.json();
+    const list = data.product ? [data.product] : data.products || [];
+    return list.map(offFood).filter(Boolean);
+  } finally { clearTimeout(to); }
+}
 
 /* ---------- navegação ---------- */
 const TABS = [['treino', '🏋️ Treino'], ['dieta', '🍽️ Dieta'], ['agua', '💧 Água'], ['corpo', '📈 Corpo'], ['config', '⚙️ Dados']];
@@ -543,11 +581,9 @@ function bar(label, val, target, unit) {
 function viewDieta(app) {
   const p = state.profile;
   const t = targets(p);
-  const foods = allFoods();
-  const byId = Object.fromEntries(foods.map((f) => [f.id, f]));
-  if (!byId[ui.food]) ui.food = foods[0].id;
-  const day = state.meals.filter((m) => m.date === ui.dietDate && byId[m.foodId]);
-  const tot = sumMacros(day.map((m) => macrosOf(byId[m.foodId], m.g)));
+  if (!foodById(ui.food)) ui.food = FOODS[0].id;
+  const day = state.meals.filter((m) => m.date === ui.dietDate && foodById(m.foodId));
+  const tot = sumMacros(day.map((m) => macrosOf(foodById(m.foodId), m.g)));
 
   app.append(h('h1', {}, 'Dieta'));
   app.append(h('div', { class: 'card' },
@@ -562,9 +598,7 @@ function viewDieta(app) {
       h('div', {}, h('label', {}, 'Refeição'), h('select', { value: ui.meal, onchange: (e) => (ui.meal = e.target.value) },
         ['Café da manhã', 'Almoço', 'Lanche', 'Pré-treino', 'Pós-treino', 'Jantar', 'Ceia'].map((m) => h('option', { value: m }, m)))),
       h('div', {}, h('label', {}, 'Gramas'), grams)),
-    h('label', {}, 'Alimento'),
-    h('select', { value: ui.food, onchange: (e) => (ui.food = e.target.value) },
-      [...foods].sort((a, b) => a.name.localeCompare(b.name, 'pt-BR')).map((f) => h('option', { value: f.id }, f.name))),
+    foodPicker(grams),
     h('button', { class: 'primary', onclick: () => {
       const g = num(ui.grams);
       if (!(g > 0)) return toast('Informe as gramas');
@@ -577,7 +611,7 @@ function viewDieta(app) {
   for (const meal of [...new Set(day.map((m) => m.meal))]) {
     list.append(h('div', { class: 'muted', style: 'margin-top:8px;font-weight:600' }, meal));
     for (const m of day.filter((x) => x.meal === meal)) {
-      const f = byId[m.foodId], mm = macrosOf(f, m.g);
+      const f = foodById(m.foodId), mm = macrosOf(f, m.g);
       list.append(h('div', { class: 'item' },
         h('div', { class: 'l' }, `${f.name} — ${n0(m.g)} g`, h('div', { class: 'muted' }, `${n0(mm.k)} kcal · P ${n1(mm.p)} · C ${n1(mm.c)} · G ${n1(mm.f)}`)),
         h('button', { class: 'ghost danger', 'aria-label': 'Remover', onclick: () => { state.meals = state.meals.filter((x) => x.id !== m.id); save(); render(); } }, '✕')));
@@ -587,6 +621,40 @@ function viewDieta(app) {
 
   app.append(profileCard(p, t));
   app.append(customFoodCard());
+}
+
+function foodPicker(gramsInput) {
+  const box = h('div', {});
+  const pick = (food) => {
+    if (!foodById(food.id)) state.customFoods.push(food); // produtos da internet ficam salvos para reaproveitar
+    ui.food = food.id; ui.q = ''; ui.off = null; save(); draw();
+  };
+  const row = (x, extra) => h('button', { class: 'opt', 'data-food-res': x.id, onclick: () => pick(x) },
+    h('span', {}, h('b', {}, x.name), h('div', { class: 'muted' }, `${x.src || 'Meu'} · ${n0(x.k)} kcal · P ${n1(x.p)} · C ${n1(x.c)} · G ${n1(x.f)} por 100 g`)), extra || null);
+  function draw() {
+    const sel = foodById(ui.food), res = searchFoods(ui.q);
+    box.replaceChildren(
+      h('label', {}, 'Alimento (busque pelo nome ou digite um código de barras)'),
+      h('input', { type: 'text', 'data-fsearch': '1', placeholder: 'Ex.: frango, tapioca, 7891000100103', value: ui.q,
+        oninput: (e) => { ui.q = e.target.value; ui.off = null; draw(); const i = box.querySelector('[data-fsearch]'); i.focus(); i.setSelectionRange(ui.q.length, ui.q.length); } }),
+      ui.q.trim() ? h('div', { 'data-results': '1' },
+        res.length ? res.map((x) => row(x)) : h('p', { class: 'muted' }, 'Nada encontrado na TACO nem nos seus alimentos.'),
+        h('button', { class: 'ghost', 'data-offsearch': '1', onclick: async () => {
+          if (Date.now() - lastOff < 6000) return toast('Aguarde alguns segundos entre as buscas');
+          lastOff = Date.now(); ui.off = { s: 'load' }; draw();
+          try { ui.off = { s: 'ok', items: await offSearch(ui.q.trim()) }; }
+          catch { ui.off = { s: 'err' }; }
+          draw();
+        } }, '🌐 Buscar na internet (Open Food Facts)'),
+        ui.off && ui.off.s === 'load' ? h('p', { class: 'muted' }, 'Buscando…') : null,
+        ui.off && ui.off.s === 'err' ? h('p', { class: 'muted' }, '⚠️ Não foi possível buscar agora (sem conexão ou serviço indisponível). Use a TACO ou cadastre o alimento manualmente.') : null,
+        ui.off && ui.off.s === 'ok' ? (ui.off.items.length ? [h('p', { class: 'muted' }, 'Dados colaborativos de rótulos: confira com a embalagem. Toque para usar.'), ui.off.items.map((x) => row(x))] : h('p', { class: 'muted' }, 'Nenhum produto com calorias encontrado.')) : null) : null,
+      sel ? h('div', { class: 'hint', 'data-selected': '1' }, h('b', {}, sel.name), h('div', {}, `${sel.src || 'Meu'} · ${n0(sel.k)} kcal por 100 g`), h('div', { 'data-preview': '1' }, previewText(sel))) : null);
+  }
+  const previewText = (sel) => { const g = num(ui.grams); if (!(g > 0)) return 'Informe as gramas para ver o total.'; const m = macrosOf(sel, g); return `${n0(g)} g = ${n0(m.k)} kcal · P ${n1(m.p)} · C ${n1(m.c)} · G ${n1(m.f)}`; };
+  gramsInput.addEventListener('input', () => { const el = box.querySelector('[data-preview]'); const sel = foodById(ui.food); if (el && sel) el.textContent = previewText(sel); });
+  draw();
+  return box;
 }
 
 const sgn = (v) => (v > 0 ? '+' : v < 0 ? '−' : '');
