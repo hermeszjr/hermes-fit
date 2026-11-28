@@ -1,4 +1,4 @@
-import { ACTIVITY, GOALS, defaultSel, selValue, migrateProfile, presetAmount, WATER, waterPlan, sweatRefill, targets, macrosOf, sumMacros, suggestNext, volume, leanMass, bmrMifflin, bmrKatch, groupsOf, ssLabel, TECHS, describeSet, shortSet, goalText, fmtClock } from './calc.js';
+import { ACTIVITY, GOALS, estimateBf, bfOf, defaultSel, selValue, migrateProfile, presetAmount, WATER, waterPlan, sweatRefill, targets, macrosOf, sumMacros, suggestNext, volume, leanMass, bmrMifflin, bmrKatch, groupsOf, ssLabel, TECHS, describeSet, shortSet, goalText, fmtClock } from './calc.js';
 import { FOODS } from './foods.js';
 import { DEFAULT_PLAN, DAYS, LOWER_RE } from './plan.js';
 
@@ -32,12 +32,12 @@ function toast(msg) {
 
 /* ---------- estado ---------- */
 const DEFAULT = {
-  profile: { sex: 'm', age: 25, height: 175, weight: 75, bf: 20, activity: 1.55, formula: 'mifflin', goal: 'both', sel: defaultSel() },
+  profile: { sex: 'm', age: 25, height: 175, weight: 75, bf: 0, bfManual: false, activity: 1.55, formula: 'mifflin', goal: 'both', sel: defaultSel() },
   customFoods: [], plan: DEFAULT_PLAN, planSeen: false, settings: { rest: 90, auto: true, cup: 250, waterSel: { k: 'top' } }, workouts: [], meals: [], body: [], water: {},
 };
 // Garante o formato atual (também usado ao importar backups e ao migrar dados antigos).
 function normalize(s) {
-  const out = { ...structuredClone(DEFAULT), ...s, profile: { ...structuredClone(DEFAULT.profile), ...migrateProfile(s.profile || {}) }, settings: { ...DEFAULT.settings, ...(s.settings || {}) } };
+  const out = { ...structuredClone(DEFAULT), ...s, profile: { ...structuredClone(DEFAULT.profile), ...migrateProfile(s.profile || {}), ...(s.profile && s.profile.bf > 0 && s.profile.bfManual === undefined ? { bfManual: true } : {}) }, settings: { ...DEFAULT.settings, ...(s.settings || {}) } };
   if (!s.plan || !Array.isArray(s.plan.sessions)) {
     // dados antigos: o plano era fixo, e exercícios próprios ficavam em customExercises
     out.plan = structuredClone(DEFAULT_PLAN);
@@ -598,7 +598,7 @@ function profileCard(p, t) {
     h('input', { type: 'text', inputmode: 'decimal', value: String(p[key]).replace('.', ','), onchange: (e) => {
       const v = num(e.target.value); if (Number.isFinite(v) && v >= 0) { p[key] = v; save(); }
       render(); } }));
-  const lbm = leanMass(p.weight, p.bf), mif = bmrMifflin(p), kat = bmrKatch(p);
+  const bfv = bfOf(p), lbm = leanMass(p.weight, bfv), mif = bmrMifflin(p), kat = bmrKatch(p);
   const baseLbl = G.protein.base === 'lbm' ? 'de massa magra' : 'de peso';
   const rangeBW = (kind) => G[kind].range.map((x) => presetAmount(p, kind, x, t.kcal) / p.weight);
 
@@ -653,7 +653,14 @@ function profileCard(p, t) {
     h('div', { class: 'row' },
       h('div', {}, h('label', {}, 'Sexo'), h('select', { value: p.sex, onchange: (e) => { p.sex = e.target.value; save(); render(); } }, h('option', { value: 'm' }, 'Masculino'), h('option', { value: 'f' }, 'Feminino'))),
       field('Idade', 'age'), field('Altura (cm)', 'height')),
-    h('div', { class: 'row' }, field('Peso (kg)', 'weight'), field('% gordura', 'bf')),
+    h('div', { class: 'row' }, field('Peso (kg)', 'weight'),
+      p.bfManual
+        ? h('div', {}, h('label', {}, '% gordura (informado)'),
+            h('input', { type: 'text', inputmode: 'decimal', 'data-bf': '1', value: String(p.bf).replace('.', ','), onchange: (e) => { const v = num(e.target.value); if (v > 0 && v < 70) { p.bf = v; save(); } render(); } }))
+        : h('div', {}, h('label', {}, '% gordura (estimada)'), h('div', { class: 'ro', 'data-bf-auto': '1' }, `≈ ${n1(bfv)}%`))),
+    h('div', {}, p.bfManual
+      ? h('button', { class: 'ghost', 'data-bf-toggle': '1', onclick: () => { p.bfManual = false; save(); render(); } }, 'Voltar à estimativa automática')
+      : h('button', { class: 'ghost', 'data-bf-toggle': '1', onclick: () => { p.bfManual = true; p.bf = Math.round(bfv * 10) / 10; save(); render(); } }, 'Tenho um valor medido (informar)')),
     h('label', {}, 'Nível de atividade'),
     h('select', { value: String(p.activity), onchange: (e) => { p.activity = parseFloat(e.target.value); save(); render(); } },
       ACTIVITY.map(([v, l]) => h('option', { value: String(v) }, `${String(v).replace('.', ',')} — ${l}`))),
@@ -673,7 +680,8 @@ function profileCard(p, t) {
 
     h('details', { style: 'margin-top:10px' }, h('summary', {}, 'Ver cada cálculo'),
       h('ol', { class: 'calc' },
-        h('li', {}, `Massa magra = ${n1(p.weight)} × (1 − ${n1(p.bf)}/100) = ${n1(lbm)} kg`),
+        h('li', {}, p.bfManual ? `% de gordura informado = ${n1(bfv)}%` : `% de gordura estimado (Deurenberg) = 1,20 × ${n1(p.weight / Math.pow(p.height / 100, 2))} (IMC) + 0,23 × ${n0(p.age)} − 10,8 × ${p.sex === 'm' ? 1 : 0} − 5,4 = ${n1(bfv)}%`),
+        h('li', {}, `Massa magra = ${n1(p.weight)} × (1 − ${n1(bfv)}/100) = ${n1(lbm)} kg`),
         h('li', {}, `TMB Mifflin-St Jeor = 10×${n1(p.weight)} + 6,25×${n0(p.height)} − 5×${n0(p.age)} ${p.sex === 'm' ? '+ 5' : '− 161'} = ${n0(mif)} kcal`),
         h('li', {}, `TMB Katch-McArdle = 370 + 21,6 × ${n1(lbm)} = ${n0(kat)} kcal`),
         h('li', {}, `Usada: ${p.formula === 'katch' ? 'Katch-McArdle' : 'Mifflin-St Jeor'} → ${n0(t.bmr)} kcal`),
@@ -865,32 +873,41 @@ function viewAgua(app) {
 
 function viewCorpo(app) {
   const sorted = [...state.body].sort((a, b) => a.date.localeCompare(b.date));
+  const p = state.profile;
   app.append(h('h1', {}, 'Corpo'));
-  app.append(h('div', { class: 'card' }, h('h2', {}, 'Nova medida'),
+  app.append(h('div', { class: 'card' }, h('h2', {}, 'Peso em jejum'),
+    h('div', { class: 'hint' }, '⚖️ O dado que o app quer aqui é o seu peso em jejum: ao acordar, depois de ir ao banheiro, antes de comer ou beber, sem roupa e sempre na mesma balança.'),
     h('div', { class: 'row' },
       h('div', {}, h('label', {}, 'Data'), h('input', { type: 'date', value: ui.bodyDate, onchange: (e) => (ui.bodyDate = e.target.value || today()) })),
-      h('div', {}, h('label', {}, 'Peso (kg)'), h('input', { type: 'text', inputmode: 'decimal', value: ui.bodyW, oninput: (e) => (ui.bodyW = e.target.value) })),
-      h('div', {}, h('label', {}, '% gordura'), h('input', { type: 'text', inputmode: 'decimal', value: ui.bodyBf, oninput: (e) => (ui.bodyBf = e.target.value) }))),
+      h('div', {}, h('label', {}, 'Peso em jejum (kg)'), h('input', { type: 'text', inputmode: 'decimal', 'data-bw': '1', value: ui.bodyW, oninput: (e) => (ui.bodyW = e.target.value) }))),
     h('button', { class: 'primary', onclick: () => {
-      const w = num(ui.bodyW), bf = num(ui.bodyBf);
-      if (!(w > 0)) return toast('Informe o peso');
+      const w = num(ui.bodyW);
+      if (!(w > 20 && w < 400)) return toast('Informe o peso em jejum (kg)');
       state.body = state.body.filter((x) => x.date !== ui.bodyDate);
-      state.body.push({ date: ui.bodyDate, weight: w, bf: bf > 0 ? bf : null });
+      state.body.push({ date: ui.bodyDate, weight: w });
       const latest = [...state.body].sort((a, b) => b.date.localeCompare(a.date))[0];
-      if (latest.date === ui.bodyDate) { state.profile.weight = w; if (bf > 0) state.profile.bf = bf; } // a meta da dieta acompanha a medida mais recente
-      ui.bodyW = ''; ui.bodyBf = ''; save(); render(); toast('Medida salva');
+      if (latest.date === ui.bodyDate) state.profile.weight = w; // a meta da dieta e da água acompanha a medida mais recente
+      ui.bodyW = ''; save(); render(); toast('Peso salvo');
     } }, 'Salvar')));
 
+  const bfv = bfOf(p);
+  app.append(h('div', { class: 'card' }, h('h2', {}, '% de gordura provável'),
+    h('div', { class: 'big', 'data-bf-est': '1', style: 'font-size:34px;font-weight:700;color:var(--acc2)' }, `≈ ${n1(bfv)}%`),
+    h('p', { class: 'muted' }, p.bfManual
+      ? 'Você informou este valor na aba Dieta. Para voltar ao cálculo automático, use o botão lá.'
+      : `Calculado automaticamente com seu peso mais recente (${n1(p.weight)} kg), altura, idade e sexo, sem precisar medir nada. Atualiza sozinho a cada novo peso.`),
+    h('details', {}, h('summary', {}, 'Como é calculado e limites'),
+      h('p', { class: 'muted' }, 'Fórmula de Deurenberg, Weststrate & Seidell (Br J Nutr, 1991) para adultos: % gordura = 1,20 × IMC + 0,23 × idade − 10,8 × (1 para homem, 0 para mulher) − 5,4. O erro típico do estudo é de cerca de ±4 pontos percentuais. Por usar só peso e altura, tende a superestimar a gordura de quem tem muita massa muscular e a subestimar a de quem tem pouca. Use como ponto de partida; o que vale mais é a tendência do peso em jejum ao longo das semanas.'))));
+
   const cw = chart(sorted.map((x) => ({ date: x.date, v: x.weight })), 'v', '#34d399');
-  const cb = chart(sorted.filter((x) => x.bf).map((x) => ({ date: x.date, v: x.bf })), 'v', '#60a5fa');
-  app.append(h('div', { class: 'card' }, h('h2', {}, 'Peso (kg)'), cw || h('p', { class: 'muted' }, 'Registre ao menos 2 medidas para ver o gráfico.')));
-  if (cb) app.append(h('div', { class: 'card' }, h('h2', {}, '% de gordura'), cb,
-    h('p', { class: 'muted' }, 'Bioimpedância varia com hidratação e horário; compare sempre nas mesmas condições.')));
+  const cb = chart(sorted.map((x) => ({ date: x.date, v: p.bfManual ? NaN : estimateBf({ ...p, weight: x.weight }) })), 'v', '#60a5fa');
+  app.append(h('div', { class: 'card' }, h('h2', {}, 'Peso em jejum (kg)'), cw || h('p', { class: 'muted' }, 'Registre ao menos 2 pesos para ver o gráfico.')));
+  if (cb) app.append(h('div', { class: 'card' }, h('h2', {}, '% de gordura estimada'), cb));
   app.append(h('div', { class: 'card' }, h('h2', {}, 'Registros'),
     sorted.length ? [...sorted].reverse().map((x) => h('div', { class: 'item' },
-      h('div', { class: 'l' }, `${fmtDate(x.date)} — ${n1(x.weight)} kg${x.bf ? ` · ${n1(x.bf)}%` : ''}`),
+      h('div', { class: 'l' }, `${fmtDate(x.date)} — ${n1(x.weight)} kg${x.bf ? ` · ${n1(x.bf)}% (medido)` : ''}`),
       h('button', { class: 'ghost danger', 'aria-label': 'Remover', onclick: () => { state.body = state.body.filter((y) => y.date !== x.date); save(); render(); } }, '✕')))
-      : h('p', { class: 'muted' }, 'Nenhuma medida ainda.')));
+      : h('p', { class: 'muted' }, 'Nenhum peso registrado ainda.')));
 }
 
 /* ---------- dados ---------- */

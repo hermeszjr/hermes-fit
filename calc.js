@@ -14,7 +14,16 @@ export const bmrMifflin = ({ sex, age, height, weight }) =>
   10 * weight + 6.25 * height - 5 * age + (sex === 'm' ? 5 : -161);
 
 // Katch-McArdle: usa massa magra, então depende do % de gordura informado
-export const bmrKatch = ({ weight, bf }) => 370 + 21.6 * leanMass(weight, bf);
+// % de gordura estimada (Deurenberg, Weststrate & Seidell, Br J Nutr, 1991, fórmula para adultos; erro-padrão ~4,1 pontos):
+// BF% = 1,20 × IMC + 0,23 × idade − 10,8 × (1 se homem, 0 se mulher) − 5,4
+export const estimateBf = ({ sex, age, height, weight }) => {
+  const bmi = weight / Math.pow(height / 100, 2);
+  const v = 1.2 * bmi + 0.23 * age - 10.8 * (sex === 'm' ? 1 : 0) - 5.4;
+  return Math.min(60, Math.max(3, v));
+};
+// valor usado nos cálculos: o informado pela pessoa (bfManual) ou a estimativa automática
+export const bfOf = (p) => (p.bfManual && p.bf > 0 ? p.bf : estimateBf(p));
+export const bmrKatch = (p) => 370 + 21.6 * leanMass(p.weight, bfOf(p));
 
 // ---------- objetivos, faixas de referência e metas ----------
 // Cada objetivo traz faixas de calorias (% sobre o gasto total), proteína e gordura, com 3 opções
@@ -96,7 +105,7 @@ export function targets(p) {
   const sel = p.sel || defaultSel();
   const bmr = p.formula === 'katch' ? bmrKatch(p) : bmrMifflin(p);
   const tdee = bmr * p.activity;
-  const lbm = leanMass(p.weight, p.bf);
+  const lbm = leanMass(p.weight, bfOf(p));
 
   const adj = selValue(goal, 'cal', sel.cal);
   const kcal = tdee * (1 + adj / 100);
@@ -115,7 +124,7 @@ export function targets(p) {
 // Gramas (proteína/gordura) ou kcal de uma opção pronta, para mostrar nos botões
 export function presetAmount(p, kind, v, kcal) {
   const G = GOALS[p.goal] || GOALS.both;
-  if (kind === 'protein') return v * (G.protein.base === 'lbm' ? leanMass(p.weight, p.bf) : p.weight);
+  if (kind === 'protein') return v * (G.protein.base === 'lbm' ? leanMass(p.weight, bfOf(p)) : p.weight);
   if (kind === 'fat') return G.fat.unit === 'pct' ? (kcal * v) / 100 / 9 : v * p.weight;
   return kcal;
 }

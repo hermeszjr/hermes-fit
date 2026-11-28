@@ -78,3 +78,4 @@ button.bottle { background: none; border: 0; padding: 0; width: 120px; min-heigh
 @keyframes wv { from { transform: translateX(0); } to { transform: translateX(-60px); } }
 @media (prefers-reduced-motion: reduce) { .wave { animation: none; } .wfill { transition: none; } }
 .wstats .big { font-size: 34px; font-weight: 700; color: var(--acc2); }
+.ro { padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--card2); min-height: 44px; display:flex; align-items:center; }
