@@ -5,7 +5,7 @@
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
 html, body { margin: 0; background: var(--bg); color: var(--text);
   font: 16px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
-#app { max-width: 640px; margin: 0 auto; padding: calc(env(safe-area-inset-top) + 14px) 14px 110px; }
+#app { max-width: 640px; margin: 0 auto; padding: calc(env(safe-area-inset-top) + 14px) 14px 160px; }
 h1 { font-size: 22px; margin: 4px 0 12px; }
 h2 { font-size: 15px; margin: 0 0 10px; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; }
 .card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 14px; margin-bottom: 12px; }
@@ -37,12 +37,27 @@ nav#nav { position: fixed; left: 0; right: 0; bottom: 0; display: flex; backgrou
   border-top: 1px solid var(--line); padding-bottom: env(safe-area-inset-bottom); backdrop-filter: blur(10px); }
 nav#nav button { flex: 1; background: none; border: 0; border-radius: 0; color: var(--muted); padding: 12px 4px; font-size: 13px; }
 nav#nav button.on { color: var(--acc); }
-#toast { position: fixed; left: 50%; bottom: 90px; transform: translateX(-50%); background: var(--card2); border: 1px solid var(--line);
+#toast { position: fixed; left: 50%; bottom: 150px; z-index: 6; transform: translateX(-50%); background: var(--card2); border: 1px solid var(--line);
   padding: 8px 14px; border-radius: 10px; opacity: 0; pointer-events: none; transition: opacity .2s; font-size: 14px; }
 #toast.on { opacity: 1; }
 svg.chart { width: 100%; height: 160px; display: block; }
-@media (min-width: 700px) { #app { padding-bottom: 120px; } }
+@media (min-width: 700px) { #app { padding-bottom: 170px; } }
 
 .item.ss { border-left: 3px solid var(--acc); padding-left: 10px; }
 button.ghost.on { color: var(--acc); background: rgba(52, 211, 153, .15); }
 button:disabled { opacity: .35; cursor: default; }
+
+#timer { position: fixed; left: 10px; right: 10px; bottom: calc(58px + env(safe-area-inset-bottom)); max-width: 620px; margin: 0 auto;
+  display: flex; align-items: center; gap: 8px; background: var(--card2); border: 1px solid var(--acc); border-radius: 14px; padding: 8px 10px; z-index: 5; }
+#timer:empty { display: none; }
+#timer .tt { flex: 1; font-size: 22px; font-weight: 700; font-variant-numeric: tabular-nums; }
+#timer .fixed { display: flex; gap: 6px; }
+#timer button { min-height: 38px; padding: 6px 10px; }
+.chips { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+.chip { flex: 1 1 28%; padding: 10px 6px; }
+label.check { display: flex; align-items: center; gap: 10px; font-size: 14px; color: var(--text); margin-top: 12px; }
+input[type=checkbox] { width: 22px; min-height: 22px; height: 22px; padding: 0; }
+.tag { margin-left: 6px; }
+.exwrap { border-top: 1px solid var(--line); }
+.exwrap > .item { border-top: 0; }
+details.goal { margin: 0 0 8px; padding-left: 4px; }

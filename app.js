@@ -1,4 +1,4 @@
-import { ACTIVITY, targets, macrosOf, sumMacros, suggestNext, volume, leanMass, bmrMifflin, bmrKatch, groupsOf, ssLabel } from './calc.js';
+import { ACTIVITY, targets, macrosOf, sumMacros, suggestNext, volume, leanMass, bmrMifflin, bmrKatch, groupsOf, ssLabel, TECHS, describeSet, shortSet, goalText, fmtClock } from './calc.js';
 import { FOODS } from './foods.js';
 import { DEFAULT_PLAN, DAYS, LOWER_RE } from './plan.js';
 
@@ -33,11 +33,11 @@ function toast(msg) {
 /* ---------- estado ---------- */
 const DEFAULT = {
   profile: { sex: 'm', age: 25, height: 175, weight: 75, bf: 20, activity: 1.55, formula: 'mifflin', adj: -10, protein: 2.0, fat: 0.8 },
-  customFoods: [], plan: DEFAULT_PLAN, planSeen: false, workouts: [], meals: [], body: [],
+  customFoods: [], plan: DEFAULT_PLAN, planSeen: false, settings: { rest: 90, auto: true }, workouts: [], meals: [], body: [],
 };
 // Garante o formato atual (também usado ao importar backups e ao migrar dados antigos).
 function normalize(s) {
-  const out = { ...structuredClone(DEFAULT), ...s, profile: { ...DEFAULT.profile, ...(s.profile || {}) } };
+  const out = { ...structuredClone(DEFAULT), ...s, profile: { ...DEFAULT.profile, ...(s.profile || {}) }, settings: { ...DEFAULT.settings, ...(s.settings || {}) } };
   if (!s.plan || !Array.isArray(s.plan.sessions)) {
     // dados antigos: o plano era fixo, e exercícios próprios ficavam em customExercises
     out.plan = structuredClone(DEFAULT_PLAN);
@@ -48,7 +48,11 @@ function normalize(s) {
     out.planSeen = (s.workouts || []).length > 0;
   }
   out.plan.week = out.plan.week || {};
-  for (const s of out.plan.sessions) s.linkNext = (s.linkNext || []).filter((n) => s.exercises.includes(n));
+  for (const s of out.plan.sessions) {
+    s.linkNext = (s.linkNext || []).filter((n) => s.exercises.includes(n));
+    s.goals = s.goals || {};
+    for (const k of Object.keys(s.goals)) if (!s.exercises.includes(k)) delete s.goals[k];
+  }
   delete out.customExercises;
   return out;
 }
@@ -70,7 +74,7 @@ const defaultSession = (d) => {
   return state.plan.sessions.some((s) => s.id === id) ? id : (state.plan.sessions[0]?.id ?? '');
 };
 const ui = {
-  tab: 'treino', sub: '', focus: null, ss: {},
+  tab: 'treino', sub: '', focus: null, ss: {}, tech: 'normal', parts: null, dead: false, openGoal: null,
   date: today(), session: defaultSession(today()), ex: '', kg: '', reps: '', rir: '1',
   dietDate: today(), meal: 'Almoço', food: FOODS[0].id, grams: '',
   bodyDate: today(), bodyW: '', bodyBf: '',
@@ -91,6 +95,68 @@ function render() {
   if (ui.focus) { document.querySelector(ui.focus)?.focus(); ui.focus = null; }
 }
 
+/* ---------- timer de descanso ---------- */
+const timerEl = document.getElementById('timer');
+let timer = null, timerText = null, audioCtx = null;
+
+function unlockAudio() { // o iOS só libera áudio depois de um toque do usuário
+  try {
+    audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
+    if (audioCtx.state === 'suspended') audioCtx.resume();
+  } catch { /* sem áudio: segue só com o visual */ }
+}
+function beep() {
+  try {
+    if (!audioCtx) return;
+    const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+    o.frequency.value = 880; g.gain.value = 0.25;
+    o.connect(g); g.connect(audioCtx.destination);
+    o.start(); setTimeout(() => o.stop(), 220);
+  } catch { /* ignora */ }
+}
+const elapsed = () => Math.min(timer.dur, Math.round((Date.now() - timer.startedAt) / 1000));
+function recordRest(secs) {
+  if (!timer?.set) return;
+  timer.set.rest = secs; save();
+  // mostra o descanso na lista, sem tirar o foco se a pessoa estiver digitando
+  const a = document.activeElement;
+  if (ui.tab === 'treino' && !(a && ['INPUT', 'SELECT', 'TEXTAREA'].includes(a.tagName))) render();
+}
+function startTimer(dur, set) {
+  unlockAudio();
+  if (timer && !timer.done) recordRest(elapsed());
+  timer = { dur, end: Date.now() + dur * 1000, startedAt: Date.now(), set, done: false };
+  renderTimer();
+}
+function stopTimer() { if (timer && !timer.done) recordRest(elapsed()); timer = null; renderTimer(); }
+function renderTimer() {
+  timerEl.replaceChildren(); timerText = null;
+  if (!timer) return;
+  timerText = h('span', { class: 'tt' }, '');
+  timerEl.append(timerText);
+  if (timer.done) timerEl.append(h('div', { class: 'fixed' }, h('button', { onclick: stopTimer }, 'Ok')));
+  else timerEl.append(h('div', { class: 'fixed' },
+    h('button', { onclick: () => { timer.end -= 15000; timer.dur = Math.max(5, timer.dur - 15); tick(); } }, '−15'),
+    h('button', { onclick: () => { timer.end += 15000; timer.dur += 15; tick(); } }, '+15'),
+    h('button', { onclick: stopTimer }, 'Parar')));
+  tick();
+}
+function tick() {
+  if (!timer || !timerText) return;
+  if (timer.done) { timerText.textContent = '✅ Descanso concluído'; return; }
+  const left = Math.ceil((timer.end - Date.now()) / 1000);
+  if (left <= 0) {
+    timer.done = true; recordRest(timer.dur);
+    beep(); setTimeout(beep, 350); setTimeout(beep, 700);
+    try { navigator.vibrate?.([250, 120, 250]); } catch { /* iOS não vibra */ }
+    renderTimer(); toast('Descanso concluído');
+    return;
+  }
+  timerText.textContent = `⏱ ${fmtClock(left)}`;
+}
+setInterval(tick, 250);
+document.addEventListener('visibilitychange', tick); // ao voltar para o app, o tempo restante é recalculado
+
 /* ---------- treino ---------- */
 const sessionName = (id) => state.plan.sessions.find((s) => s.id === id)?.name ?? id;
 const sessionById = (id) => state.plan.sessions.find((s) => s.id === id);
@@ -98,6 +164,21 @@ const sessionById = (id) => state.plan.sessions.find((s) => s.id === id);
 function lastSets(ex, beforeDate) {
   const ws = state.workouts.filter((w) => w.date < beforeDate && w.sets.some((s) => s.ex === ex)).sort((a, b) => b.date.localeCompare(a.date));
   return ws.length ? { date: ws[0].date, sets: ws[0].sets.filter((s) => s.ex === ex) } : null;
+}
+const rirOpts = () => ['0', '1', '2', '3', '4'].map((r) => h('option', { value: r }, r === '0' ? '0 (falha)' : r));
+const TECH_OPTS = [['normal', 'Normal'], ['drop', 'Drop set'], ['rp', 'Rest-pause'], ['cluster', 'Cluster'], ['myo', 'Myo-reps'], ['backoff', 'Back-off']];
+const partLabel = (tech, i) => (tech === 'cluster' ? `Bloco ${i + 1} (reps)` : i === 0 ? (tech === 'myo' ? 'Ativação (reps)' : 'Série (reps)') : `Mini-série ${i} (reps)`);
+
+function timerCard() {
+  return h('div', { class: 'card' }, h('h2', {}, 'Descanso'),
+    h('div', { class: 'row' },
+      h('div', {}, h('label', {}, 'Padrão (segundos)'), h('input', { type: 'text', inputmode: 'numeric', 'data-rest': '1', value: String(state.settings.rest), onchange: (e) => {
+        const v = parseInt(e.target.value, 10); if (v >= 5 && v <= 1800) { state.settings.rest = v; save(); } render(); } })),
+      h('div', {}, h('label', {}, 'Iniciar ao salvar série'), h('select', { value: state.settings.auto ? '1' : '0', onchange: (e) => { state.settings.auto = e.target.value === '1'; save(); } },
+        h('option', { value: '1' }, 'Sim'), h('option', { value: '0' }, 'Não')))),
+    h('div', { class: 'chips' }, [30, 60, 90, 120, 180, 240].map((sec) =>
+      h('button', { class: 'chip', onclick: () => { state.settings.rest = sec; save(); startTimer(sec, null); render(); } }, fmtClock(sec)))),
+    h('p', { class: 'muted' }, 'Toque num tempo para definir o padrão e iniciar agora. Se o exercício tiver descanso na meta, ele vale no lugar do padrão. O tempo descansado fica salvo na série.'));
 }
 
 function viewTreino(app) {
@@ -122,15 +203,31 @@ function viewTreino(app) {
 
   if (!sessionById(ui.session)) ui.session = defaultSession(ui.date);
   const dow = weekday(ui.date);
-  const exs = sessionById(ui.session).exercises;
+  const sess = sessionById(ui.session);
+  const exs = sess.exercises;
   if (!exs.includes(ui.ex)) ui.ex = exs[0] ?? '';
-  const groups = groupsOf(exs, sessionById(ui.session).linkNext);
+  const groups = groupsOf(exs, sess.linkNext);
   const linked = new Set(groups.filter((g) => g.length > 1).flat());
   const group = groups.find((g) => g.includes(ui.ex)) || [ui.ex];
   const w = state.workouts.find((x) => x.date === ui.date && x.session === ui.session);
-  const last = ui.ex ? lastSets(ui.ex, ui.date) : null;
-  const lower = LOWER_RE.test(ui.ex) || LOWER_RE.test(sessionName(ui.session));
-  const sug = last ? suggestNext(last.sets, { lower }) : null;
+  const goal = sess.goals[ui.ex];
+
+  const getWorkout = () => {
+    let wk = state.workouts.find((x) => x.date === ui.date && x.session === ui.session);
+    if (!wk) { wk = { id: uid(), date: ui.date, session: ui.session, name: sessionName(ui.session), sets: [] }; state.workouts.push(wk); }
+    return wk;
+  };
+  const doneN = (ex) => (w ? w.sets.filter((s) => s.ex === ex).length : 0);
+  const metaLine = (ex) => {
+    const g = sess.goals[ex]; if (!g) return null;
+    const n = doneN(ex);
+    return `Meta: ${goalText(g)}${g.sets ? ` · hoje ${n}/${g.sets}${n >= g.sets ? ' ✓' : ''}` : ''}`;
+  };
+  const sugOf = (ex, sets) => suggestNext(sets, {
+    lower: LOWER_RE.test(ex) || LOWER_RE.test(sessionName(ui.session)),
+    top: sess.goals[ex]?.repMax || 12, bottom: sess.goals[ex]?.repMin || 8,
+  });
+  const deadBox = (get, set) => h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: get(), onchange: (e) => set(e.target.checked) }), 'Dead stop');
 
   app.append(h('div', { class: 'card' },
     h('div', { class: 'row' },
@@ -140,27 +237,24 @@ function viewTreino(app) {
     plan.week[dow] ? null : h('p', { class: 'muted' }, `${DAYS[dow]} é dia de descanso no seu plano. Você ainda pode registrar um treino.`),
     h('button', { class: 'ghost', onclick: () => { ui.sub = 'plano'; render(); } }, '✏️ Editar meu plano')));
 
-  const kg = h('input', { type: 'text', inputmode: 'decimal', placeholder: 'kg', value: ui.kg, oninput: (e) => (ui.kg = e.target.value) });
-  const reps = h('input', { type: 'text', inputmode: 'numeric', placeholder: 'reps', value: ui.reps, oninput: (e) => (ui.reps = e.target.value) });
-  const rir = h('select', { value: ui.rir, onchange: (e) => (ui.rir = e.target.value) },
-    ['0', '1', '2', '3', '4'].map((r) => h('option', { value: r }, r === '0' ? '0 (falha)' : r)));
-
-  const rirOpts = () => ['0', '1', '2', '3', '4'].map((r) => h('option', { value: r }, r === '0' ? '0 (falha)' : r));
+  /* rodada de biset / tri-set / giant set */
   const ssForm = (grp) => {
-    for (const x of grp) ui.ss[x] = ui.ss[x] || { kg: '', reps: '', rir: '1' };
+    for (const x of grp) ui.ss[x] = ui.ss[x] || { kg: '', reps: '', rir: '1', dead: false };
     return [
       h('div', { class: 'hint' }, `${ssLabel(grp.length)}: ${grp.join(' → ')}. Registre a rodada de uma vez; deixe as repetições em branco do que não fez.`),
       grp.map((x) => {
         const st = ui.ss[x];
         const lx = lastSets(x, ui.date);
-        const sx = lx ? suggestNext(lx.sets, { lower: LOWER_RE.test(x) || LOWER_RE.test(sessionName(ui.session)) }) : null;
+        const sx = lx ? sugOf(x, lx.sets) : null;
         return h('div', { style: 'margin-top:12px' },
           h('div', { style: 'font-weight:600' }, x),
-          h('div', { class: 'muted' }, lx ? `Última vez (${fmtDate(lx.date)}): ${lx.sets.map((s) => `${n1(s.kg)}×${s.reps}`).join(' · ')}${sx ? ` → sugestão ${n1(sx.kg)}×${sx.reps}` : ''}` : 'Sem histórico ainda.'),
+          metaLine(x) ? h('div', { class: 'muted' }, metaLine(x)) : null,
+          h('div', { class: 'muted' }, lx ? `Última vez (${fmtDate(lx.date)}): ${lx.sets.map(shortSet).join(' · ')}${sx ? ` → sugestão ${n1(sx.kg)}×${sx.reps}` : ''}` : 'Sem histórico ainda.'),
           h('div', { class: 'row' },
             h('div', {}, h('label', {}, 'Carga (kg)'), h('input', { type: 'text', inputmode: 'decimal', placeholder: 'kg', 'data-ss': x, value: st.kg, oninput: (e) => (st.kg = e.target.value) })),
             h('div', {}, h('label', {}, 'Repetições'), h('input', { type: 'text', inputmode: 'numeric', placeholder: 'reps', 'data-ssr': x, value: st.reps, oninput: (e) => (st.reps = e.target.value) })),
-            h('div', {}, h('label', {}, 'RIR'), h('select', { value: st.rir, onchange: (e) => (st.rir = e.target.value) }, rirOpts()))));
+            h('div', {}, h('label', {}, 'RIR'), h('select', { value: st.rir, onchange: (e) => (st.rir = e.target.value) }, rirOpts()))),
+          deadBox(() => st.dead, (v) => (st.dead = v)));
       }),
       h('button', { class: 'primary', onclick: () => {
         const add = [];
@@ -169,15 +263,98 @@ function viewTreino(app) {
           if (!(r > 0)) continue;
           const k = num(st.kg);
           if (!(k >= 0)) return toast(`Informe a carga de ${x}`);
-          add.push({ ex: x, kg: k, reps: r, rir: parseInt(st.rir, 10) });
+          const set = { ex: x, kg: k, reps: r, rir: parseInt(st.rir, 10) };
+          if (st.dead) set.deadStop = true;
+          add.push(set);
         }
         if (!add.length) return toast('Preencha as repetições de ao menos um exercício');
-        let wk = state.workouts.find((y) => y.date === ui.date && y.session === ui.session);
-        if (!wk) { wk = { id: uid(), date: ui.date, session: ui.session, name: sessionName(ui.session), sets: [] }; state.workouts.push(wk); }
-        wk.sets.push(...add);
+        getWorkout().sets.push(...add);
         for (const x of grp) ui.ss[x].reps = '';
-        save(); render(); toast('Rodada salva');
+        save();
+        if (state.settings.auto) startTimer(Math.max(state.settings.rest, ...grp.map((x) => sess.goals[x]?.rest || 0)), add[add.length - 1]);
+        render(); toast('Rodada salva');
       } }, 'Adicionar rodada'),
+    ];
+  };
+
+  /* série simples ou com técnica */
+  const singleForm = () => {
+    const last = ui.ex ? lastSets(ui.ex, ui.date) : null;
+    const sug = last ? sugOf(ui.ex, last.sets) : null;
+    const tech = ui.tech;
+    const wantLen = { drop: 2, rp: 3, myo: 4, cluster: 4 }[tech];
+    if (wantLen && !ui.parts) ui.parts = Array.from({ length: wantLen }, () => ({ kg: '', reps: '' }));
+    const kgInp = h('input', { type: 'text', inputmode: 'decimal', placeholder: 'kg', value: ui.kg, oninput: (e) => (ui.kg = e.target.value) });
+    const rirSel = h('select', { value: ui.rir, onchange: (e) => (ui.rir = e.target.value) }, rirOpts());
+    const partBtns = (addLabel) => h('div', { class: 'row', style: 'margin-top:8px' },
+      h('button', { onclick: () => { ui.parts.push({ kg: '', reps: '' }); render(); } }, addLabel),
+      h('button', { class: 'ghost', disabled: ui.parts.length <= 2, onclick: () => { ui.parts.pop(); render(); } }, 'Remover última'));
+    let fields;
+    if (tech === 'normal' || tech === 'backoff') {
+      fields = h('div', { class: 'row' },
+        h('div', {}, h('label', {}, 'Carga (kg)'), kgInp),
+        h('div', {}, h('label', {}, 'Repetições'), h('input', { type: 'text', inputmode: 'numeric', placeholder: 'reps', value: ui.reps, oninput: (e) => (ui.reps = e.target.value) })),
+        h('div', {}, h('label', {}, 'RIR'), rirSel));
+    } else if (tech === 'drop') {
+      fields = [
+        ui.parts.map((p, i) => h('div', { class: 'row' },
+          h('div', {}, h('label', {}, i === 0 ? 'Série principal (kg)' : `Redução ${i} (kg)`), h('input', { type: 'text', inputmode: 'decimal', placeholder: 'kg', 'data-pk': i, value: p.kg, oninput: (e) => (p.kg = e.target.value) })),
+          h('div', {}, h('label', {}, 'Repetições'), h('input', { type: 'text', inputmode: 'numeric', placeholder: 'reps', 'data-pr': i, value: p.reps, oninput: (e) => (p.reps = e.target.value) })))),
+        partBtns('+ Redução'),
+        h('label', {}, 'RIR (da última parte)'), rirSel,
+      ];
+    } else {
+      fields = [
+        h('label', {}, 'Carga (kg) — a mesma em todas as partes'), kgInp,
+        ui.parts.map((p, i) => h('div', {}, h('label', {}, partLabel(tech, i)),
+          h('input', { type: 'text', inputmode: 'numeric', placeholder: 'reps', 'data-pr': i, value: p.reps, oninput: (e) => (p.reps = e.target.value) }))),
+        partBtns(tech === 'cluster' ? '+ Bloco' : '+ Mini-série'),
+        h('label', {}, 'RIR (da última parte)'), rirSel,
+      ];
+    }
+    return [
+      metaLine(ui.ex) ? h('div', { class: 'hint' }, metaLine(ui.ex)) : null,
+      last ? h('div', { class: 'muted', style: 'margin-top:8px' },
+        `Última vez (${fmtDate(last.date)}): ` + last.sets.map(shortSet).join(' · '),
+        sug ? h('div', {}, `Sugestão: ${n1(sug.kg)} kg × ${sug.reps}${sug.up ? ' (subir carga)' : ''}`) : null)
+        : h('p', { class: 'muted' }, 'Sem histórico desse exercício ainda.'),
+      h('label', {}, 'Técnica'),
+      h('select', { 'data-tech': '1', value: tech, onchange: (e) => { ui.tech = e.target.value; ui.parts = null; render(); } }, TECH_OPTS.map(([v, l]) => h('option', { value: v }, l))),
+      fields,
+      deadBox(() => ui.dead, (v) => (ui.dead = v)),
+      h('button', { class: 'primary', onclick: () => {
+        const rir = parseInt(ui.rir, 10);
+        let set;
+        if (tech === 'normal' || tech === 'backoff') {
+          const k = num(ui.kg), r = parseInt(ui.reps, 10);
+          if (!(k >= 0) || !(r > 0)) return toast('Preencha carga e repetições');
+          set = { ex: ui.ex, kg: k, reps: r, rir };
+          if (tech === 'backoff') set.tech = 'backoff';
+        } else if (tech === 'drop') {
+          const parts = [];
+          for (const p of ui.parts) {
+            if (p.kg === '' && p.reps === '') continue;
+            const k = num(p.kg), r = parseInt(p.reps, 10);
+            if (!(k >= 0) || !(r > 0)) return toast('Preencha carga e repetições de cada parte');
+            parts.push({ kg: k, reps: r });
+          }
+          if (parts.length < 2) return toast('Informe a série principal e ao menos uma redução');
+          set = { ex: ui.ex, kg: parts[0].kg, reps: parts.reduce((a, p) => a + p.reps, 0), rir, tech: 'drop', parts };
+        } else {
+          const k = num(ui.kg);
+          const reps = ui.parts.map((p) => parseInt(p.reps, 10)).filter((r) => r > 0);
+          if (!(k >= 0)) return toast('Informe a carga');
+          if (reps.length < 2) return toast('Informe as repetições de ao menos 2 partes');
+          set = { ex: ui.ex, kg: k, reps: reps.reduce((a, r) => a + r, 0), rir, tech, parts: reps.map((r) => ({ kg: k, reps: r })) };
+        }
+        if (ui.dead) set.deadStop = true;
+        getWorkout().sets.push(set);
+        if (tech === 'drop') ui.kg = String(set.parts[0].kg).replace('.', ',');
+        ui.reps = ''; ui.parts = null;
+        save();
+        if (state.settings.auto) startTimer(goal?.rest || state.settings.rest, set);
+        render(); toast('Série salva');
+      } }, 'Adicionar série'),
     ];
   };
 
@@ -185,25 +362,9 @@ function viewTreino(app) {
     h('h2', {}, 'Registrar série'),
     exs.length ? [
       h('label', {}, 'Exercício'),
-      h('select', { value: ui.ex, onchange: (e) => { ui.ex = e.target.value; render(); } }, exs.map((x) => h('option', { value: x }, (linked.has(x) ? '🔗 ' : '') + x))),
-      ...(group.length > 1 ? ssForm(group) : [
-      last ? h('div', { class: 'hint' },
-        `Última vez (${fmtDate(last.date)}): ` + last.sets.map((s) => `${n1(s.kg)}×${s.reps}`).join(' · '),
-        sug ? h('div', {}, `Sugestão: ${n1(sug.kg)} kg × ${sug.reps}${sug.up ? ' (subir carga)' : ''}`) : null)
-        : h('p', { class: 'muted' }, 'Sem histórico desse exercício ainda.'),
-      h('div', { class: 'row' },
-        h('div', {}, h('label', {}, 'Carga (kg)'), kg),
-        h('div', {}, h('label', {}, 'Repetições'), reps),
-        h('div', {}, h('label', {}, 'RIR'), rir)),
-      h('button', { class: 'primary', onclick: () => {
-        const k = num(ui.kg), r = parseInt(ui.reps, 10);
-        if (!(k >= 0) || !(r > 0)) return toast('Preencha carga e repetições');
-        let wk = state.workouts.find((x) => x.date === ui.date && x.session === ui.session);
-        if (!wk) { wk = { id: uid(), date: ui.date, session: ui.session, name: sessionName(ui.session), sets: [] }; state.workouts.push(wk); }
-        wk.sets.push({ ex: ui.ex, kg: k, reps: r, rir: parseInt(ui.rir, 10) });
-        ui.reps = ''; save(); render(); toast('Série salva');
-      } }, 'Adicionar série'),
-      ]),
+      h('select', { value: ui.ex, onchange: (e) => { ui.ex = e.target.value; ui.tech = 'normal'; ui.parts = null; render(); } },
+        exs.map((x) => h('option', { value: x }, (linked.has(x) ? '🔗 ' : '') + x))),
+      ...(group.length > 1 ? ssForm(group) : singleForm()),
     ] : h('p', { class: 'muted' }, 'Esta sessão ainda não tem exercícios. Adicione no plano.'),
     h('details', {}, h('summary', { class: 'muted' }, 'Adicionar exercício a esta sessão'),
       (() => {
@@ -215,7 +376,9 @@ function viewTreino(app) {
         } }, 'Adicionar à sessão'));
       })())));
 
-  // séries do dia, agrupadas por exercício
+  app.append(timerCard());
+
+  // séries do dia, agrupadas por exercício (grupos aparecem por rodada)
   const sets = w ? w.sets : [];
   const card = h('div', { class: 'card' }, h('h2', {}, `Séries de ${fmtDate(ui.date)} — ${sessionName(ui.session)}`));
   if (!sets.length) card.append(h('p', { class: 'muted' }, 'Nenhuma série registrada.'));
@@ -231,7 +394,7 @@ function viewTreino(app) {
       for (let r = 0; r < rounds; r++) {
         const used = grp.map((x) => idx[x][r]).filter((i) => i !== undefined);
         card.append(h('div', { class: 'item' },
-          h('div', { class: 'l' }, `Rodada ${r + 1}: ` + grp.map((x) => (idx[x][r] === undefined ? `${x} —` : `${x} ${n1(sets[idx[x][r]].kg)}×${sets[idx[x][r]].reps}`)).join(' · ')),
+          h('div', { class: 'l' }, `Rodada ${r + 1}: ` + grp.map((x) => (idx[x][r] === undefined ? `${x} —` : `${x} ${shortSet(sets[idx[x][r]])}${sets[idx[x][r]].deadStop ? ' (dead stop)' : ''}`)).join(' · ')),
           h('button', { class: 'ghost danger', 'aria-label': 'Remover rodada', onclick: () => {
             [...used].sort((a, b) => b - a).forEach((i) => w.sets.splice(i, 1));
             if (!w.sets.length) state.workouts = state.workouts.filter((x) => x !== w);
@@ -245,7 +408,9 @@ function viewTreino(app) {
     sets.forEach((s, i) => {
       if (s.ex !== ex) return;
       card.append(h('div', { class: 'item' },
-        h('div', { class: 'l' }, `${n1(s.kg)} kg × ${s.reps}`, ' ', h('span', { class: 'tag' }, `RIR ${s.rir}`)),
+        h('div', { class: 'l' }, describeSet(s),
+          s.rest ? h('span', { class: 'tag' }, `⏱ ${fmtClock(s.rest)}`) : null,
+          h('span', { class: 'tag' }, `RIR ${s.rir}`)),
         h('button', { class: 'ghost danger', 'aria-label': 'Remover série', onclick: () => { w.sets.splice(i, 1); if (!w.sets.length) state.workouts = state.workouts.filter((x) => x !== w); save(); render(); } }, '✕')));
     });
   }
@@ -264,6 +429,36 @@ function historyCard(app) {
 }
 
 /* ---------- editor do plano ---------- */
+// Meta de um exercício: séries, faixa de reps, RIR, descanso e técnica planejada (tudo opcional)
+function goalBox(s, x) {
+  const key = `${s.id}|${x}`;
+  const g0 = s.goals[x] || {};
+  const label = () => '🎯 ' + (goalText(s.goals[x]) || 'Meta: definir');
+  const sum = h('summary', { class: 'muted' }, label());
+  const upd = (prop, val) => {
+    const g = (s.goals[x] = s.goals[x] || {});
+    if (val == null) delete g[prop]; else g[prop] = val;
+    let swapped = false;
+    if (g.repMin && g.repMax && g.repMin > g.repMax) { [g.repMin, g.repMax] = [g.repMax, g.repMin]; swapped = true; }
+    if (!Object.keys(g).length) delete s.goals[x];
+    save();
+    if (swapped) { ui.openGoal = key; render(); } else sum.textContent = label();
+  };
+  const numField = (lab, prop, ph, min = 1) => h('div', {}, h('label', {}, lab),
+    h('input', { type: 'text', inputmode: 'numeric', placeholder: ph, 'data-goal': prop, value: g0[prop] != null ? String(g0[prop]) : '',
+      onchange: (e) => { const v = parseInt(e.target.value, 10); upd(prop, v >= min ? v : null); } }));
+  return h('details', { class: 'goal', open: ui.openGoal === key },
+    sum,
+    h('div', { class: 'row' }, numField('Séries', 'sets', '3'), numField('Reps mín', 'repMin', '8'), numField('Reps máx', 'repMax', '12')),
+    h('div', { class: 'row' },
+      h('div', {}, h('label', {}, 'RIR'), h('select', { 'data-goal': 'rir', value: g0.rir != null ? String(g0.rir) : '', onchange: (e) => upd('rir', e.target.value === '' ? null : parseInt(e.target.value, 10)) },
+        h('option', { value: '' }, '—'), ['0', '1', '2', '3', '4'].map((r) => h('option', { value: r }, r)))),
+      numField('Descanso (s)', 'rest', '90', 5)),
+    h('label', {}, 'Técnica planejada'),
+    h('select', { 'data-goal': 'tech', value: g0.tech || '', onchange: (e) => upd('tech', e.target.value || null) },
+      h('option', { value: '' }, '—'), Object.entries(TECHS).map(([v, l]) => h('option', { value: v }, l))));
+}
+
 function viewPlano(app) {
   const plan = state.plan;
   const persist = (focus) => { save(); ui.focus = focus || null; render(); };
@@ -283,27 +478,31 @@ function viewPlano(app) {
       const name = addInp.value.trim();
       if (!name) return;
       if (s.exercises.some((x) => x.toLowerCase() === name.toLowerCase())) return toast('Esse exercício já está na sessão');
-      s.exercises.push(name); persist(`[data-add="${s.id}"]`);
+      s.exercises.push(name); ui.openGoal = `${s.id}|${name}`; persist(`[data-add="${s.id}"]`); // já abre a meta para preencher
     };
     addInp.addEventListener('keydown', (e) => { if (e.key === 'Enter') add(); });
     const move = (i, d) => { const j = i + d; if (j < 0 || j >= s.exercises.length) return; [s.exercises[i], s.exercises[j]] = [s.exercises[j], s.exercises[i]]; persist(); };
     app.append(h('div', { class: 'card' },
       h('label', {}, 'Nome da sessão'),
       h('input', { type: 'text', value: s.name, onchange: (e) => { const v = e.target.value.trim(); if (v) { s.name = v; save(); } render(); } }),
-      h('p', { class: 'muted' }, 'Toque em 🔗 para unir um exercício ao próximo da lista (biset, tri-set…). Use ↑ ↓ para organizar a ordem.'),
+      h('p', { class: 'muted' }, 'Toque em 🔗 para unir um exercício ao próximo da lista (biset, tri-set…). Use ↑ ↓ para organizar a ordem e 🎯 para definir a meta de cada exercício.'),
       s.exercises.length ? s.exercises.map((x, i) => {
         const grps = groupsOf(s.exercises, s.linkNext);
         const g = grps.find((q) => q.length > 1 && q.includes(x));
         const isLinked = (s.linkNext || []).includes(x) && i < s.exercises.length - 1;
-        return h('div', { class: g ? 'item ss' : 'item' },
-        h('div', { class: 'l' }, x, g && g[0] === x ? h('span', { class: 'tag', style: 'margin-left:6px' }, ssLabel(g.length)) : null),
-        h('div', { class: 'fixed' },
-          h('button', { class: isLinked ? 'ghost on' : 'ghost', disabled: i === s.exercises.length - 1, 'aria-label': isLinked ? 'Desfazer união com o próximo' : 'Unir com o próximo', onclick: () => {
-            const set = new Set(s.linkNext || []); set.has(x) ? set.delete(x) : set.add(x); s.linkNext = [...set]; persist();
-          } }, '🔗'),
-          h('button', { class: 'ghost', disabled: i === 0, 'aria-label': 'Subir', onclick: () => move(i, -1) }, '↑'),
-          h('button', { class: 'ghost', disabled: i === s.exercises.length - 1, 'aria-label': 'Descer', onclick: () => move(i, 1) }, '↓'),
-          h('button', { class: 'ghost danger', 'aria-label': 'Remover exercício', onclick: () => { s.exercises.splice(i, 1); s.linkNext = (s.linkNext || []).filter((n) => n !== x); persist(); } }, '✕')));
+        return h('div', { class: 'exwrap' },
+          h('div', { class: g ? 'item ss' : 'item' },
+            h('div', { class: 'l' }, x, g && g[0] === x ? h('span', { class: 'tag' }, ssLabel(g.length)) : null),
+            h('div', { class: 'fixed' },
+              h('button', { class: isLinked ? 'ghost on' : 'ghost', disabled: i === s.exercises.length - 1, 'aria-label': isLinked ? 'Desfazer união com o próximo' : 'Unir com o próximo', onclick: () => {
+                const set = new Set(s.linkNext || []); set.has(x) ? set.delete(x) : set.add(x); s.linkNext = [...set]; persist();
+              } }, '🔗'),
+              h('button', { class: 'ghost', disabled: i === 0, 'aria-label': 'Subir', onclick: () => move(i, -1) }, '↑'),
+              h('button', { class: 'ghost', disabled: i === s.exercises.length - 1, 'aria-label': 'Descer', onclick: () => move(i, 1) }, '↓'),
+              h('button', { class: 'ghost danger', 'aria-label': 'Remover exercício', onclick: () => {
+                s.exercises.splice(i, 1); s.linkNext = (s.linkNext || []).filter((n) => n !== x); delete s.goals[x]; persist();
+              } }, '✕'))),
+          goalBox(s, x));
       })
         : h('p', { class: 'muted' }, 'Nenhum exercício ainda.'),
       h('div', { class: 'row', style: 'margin-top:8px' }, addInp, h('button', { class: 'fixed', onclick: add }, 'Adicionar')),
@@ -319,7 +518,7 @@ function viewPlano(app) {
   const create = () => {
     const name = nameInp.value.trim();
     if (!name) return toast('Dê um nome à sessão');
-    plan.sessions.push({ id: 's_' + uid(), name, exercises: [], linkNext: [] });
+    plan.sessions.push({ id: 's_' + uid(), name, exercises: [], linkNext: [], goals: {} });
     const last = plan.sessions[plan.sessions.length - 1];
     persist(`[data-add="${last.id}"]`);
   };

@@ -39,15 +39,19 @@ export function sumMacros(list) {
   );
 }
 
-export const volume = (sets) => sets.reduce((a, s) => a + s.kg * s.reps, 0);
+// Séries com técnica guardam `parts` (cada parte com kg e reps); `reps` = total de repetições e `kg` = carga da 1ª parte.
+export const setReps = (s) => (s.parts ? s.parts.reduce((a, p) => a + p.reps, 0) : s.reps);
+export const setVolume = (s) => (s.parts ? s.parts.reduce((a, p) => a + p.kg * p.reps, 0) : s.kg * s.reps);
+export const volume = (sets) => sets.reduce((a, s) => a + setVolume(s), 0);
 
 // Dupla progressão simples (faixa 8–12 repetições):
 // - se a melhor série na carga mais alta chegou a 12+ reps, sobe a carga e volta para 8;
 // - senão, mantém a carga e tenta 1 repetição a mais.
 export function suggestNext(sets, { lower = false, top = 12, bottom = 8 } = {}) {
-  if (!sets || !sets.length) return null;
-  const maxKg = Math.max(...sets.map((s) => s.kg));
-  const best = Math.max(...sets.filter((s) => s.kg === maxKg).map((s) => s.reps));
+  const straight = (sets || []).filter((s) => !s.tech); // técnicas (drop, rest-pause…) não entram na progressão
+  if (!straight.length) return null;
+  const maxKg = Math.max(...straight.map((s) => s.kg));
+  const best = Math.max(...straight.filter((s) => s.kg === maxKg).map((s) => s.reps));
   if (best >= top) return { kg: maxKg + (lower ? 5 : 2.5), reps: bottom, up: true };
   return { kg: maxKg, reps: best + 1, up: false };
 }
@@ -65,3 +69,40 @@ export function groupsOf(exercises, linkNext = []) {
   return out;
 }
 export const ssLabel = (n) => (n === 2 ? 'Biset' : n === 3 ? 'Tri-set' : 'Giant set');
+
+export const TECHS = { drop: 'Drop set', rp: 'Rest-pause', cluster: 'Cluster', myo: 'Myo-reps', backoff: 'Back-off' };
+
+const f1 = (n) => (Math.round(n * 10) / 10).toLocaleString('pt-BR');
+
+// m:ss para o timer e para os descansos
+export const fmtClock = (sec) => `${Math.floor(sec / 60)}:${String(Math.round(sec % 60)).padStart(2, '0')}`;
+
+// Texto curto de uma série, para "última vez" e rodadas
+export function shortSet(s) {
+  if (s.tech === 'drop' && s.parts) return s.parts.map((p) => `${f1(p.kg)}×${p.reps}`).join('→');
+  if (s.parts) return `${f1(s.kg)}×(${s.parts.map((p) => p.reps).join('+')})`;
+  return `${f1(s.kg)}×${s.reps}`;
+}
+
+// Texto completo de uma série na lista do dia
+export function describeSet(s) {
+  const ds = s.deadStop ? ' · dead stop' : '';
+  if (s.tech === 'drop' && s.parts) return `Drop set: ${s.parts.map((p) => `${f1(p.kg)}×${p.reps}`).join(' → ')}${ds}`;
+  if (s.parts) return `${TECHS[s.tech]} ${f1(s.kg)} kg: ${s.parts.map((p) => p.reps).join(' + ')} = ${setReps(s)} reps${ds}`;
+  const base = `${f1(s.kg)} kg × ${s.reps}`;
+  return (s.tech === 'backoff' ? `Back-off ${base}` : base) + ds;
+}
+
+// Resumo da meta de um exercício: "3×8–12 · RIR 1 · descanso 1:30 · Drop set"
+export function goalText(g) {
+  if (!g) return '';
+  const out = [];
+  const reps = g.repMin && g.repMax ? (g.repMin === g.repMax ? `${g.repMin}` : `${g.repMin}–${g.repMax}`) : g.repMin || g.repMax || '';
+  if (g.sets && reps) out.push(`${g.sets}×${reps}`);
+  else if (g.sets) out.push(`${g.sets} séries`);
+  else if (reps) out.push(`${reps} reps`);
+  if (g.rir != null) out.push(`RIR ${g.rir}`);
+  if (g.rest) out.push(`descanso ${fmtClock(g.rest)}`);
+  if (g.tech) out.push(TECHS[g.tech]);
+  return out.join(' · ');
+}
