@@ -176,6 +176,55 @@ export function suggestNext(sets, { lower = false, top = 12, bottom = 8 } = {}) 
   return { kg: maxKg, reps: best + 1, up: false };
 }
 
+
+// ---------- séries fixas e progressão ----------
+export const DEFAULT_SETS = 3;
+export const setsOf = (g) => (g && g.sets > 0 ? g.sets : DEFAULT_SETS);
+
+// Progressão por dupla progressão, olhando só o último treino do exercício (séries normais; técnicas ficam de fora):
+//  - todas as séries na carga de trabalho bateram o topo da faixa de repetições → sobe a carga e volta ao piso da faixa;
+//  - todas ficaram abaixo do piso da faixa → reduz a carga;
+//  - senão mantém a carga e pede +1 repetição por série (sem passar do topo); série que foi à falha (RIR 0) repete as mesmas reps;
+//    se o RIR de todas foi 3 ou mais (sobrou muito), pede +2.
+// Retorna { kg, reps: [meta por série], up, down, why } ou null sem histórico.
+export function suggestSets(sets, { lower = false, repMin = 8, repMax = 12, nSets = DEFAULT_SETS, inc } = {}) {
+  const straight = (sets || []).filter((s) => !s.tech);
+  if (!straight.length) return null;
+  const step = inc > 0 ? inc : lower ? 5 : 2.5;
+  const L = Math.max(...straight.map((s) => s.kg));
+  const at = straight.filter((s) => s.kg === L);
+  const best = Math.max(...at.map((s) => s.reps));
+  const fewer = at.length < nSets ? ` (você fez ${at.length} de ${nSets} séries; tente completar todas)` : '';
+  const k1 = (n) => (Math.round(n * 100) / 100).toLocaleString('pt-BR');
+  if (at.every((s) => s.reps >= repMax)) {
+    const kg = Math.round((L + step) * 100) / 100;
+    return { kg, reps: Array(nSets).fill(repMin), up: true, down: false,
+      why: `Todas as séries com ${k1(L)} kg chegaram a ${repMax}+ repetições. Suba para ${k1(kg)} kg e recomece em ${repMin} repetições.${fewer}` };
+  }
+  if (best < repMin) {
+    const kg = Math.max(0, Math.round((L - step) * 100) / 100);
+    return { kg, reps: Array(nSets).fill(repMin), up: false, down: true,
+      why: `Com ${k1(L)} kg o melhor resultado foi ${best} repetições, abaixo do mínimo da faixa (${repMin}). Reduza para ${k1(kg)} kg e busque ${repMin}.` };
+  }
+  const easy = at.every((s) => s.rir >= 3);
+  const reps = Array.from({ length: nSets }, (_, i) => {
+    const s = at[Math.min(i, at.length - 1)];
+    const add = s.rir === 0 ? 0 : easy ? 2 : 1;
+    return Math.min(repMax, s.reps + add);
+  });
+  return { kg: L, reps, up: false, down: false,
+    why: `Mantenha ${k1(L)} kg e tente ${easy ? '+2' : '+1'} repetição por série até chegar a ${repMax} em todas${easy ? ' (sobrou muito: RIR 3+)' : ''}; série que foi à falha repete as mesmas repetições.${fewer}` };
+}
+
+export const fmtDur = (ms) => {
+  const m = Math.max(0, Math.round(ms / 60000));
+  return m >= 60 ? `${Math.floor(m / 60)}h${String(m % 60).padStart(2, '0')}` : `${m} min`;
+};
+export const fmtLive = (ms) => {
+  const s = Math.max(0, Math.floor(ms / 1000));
+  return `${Math.floor(s / 3600)}:${String(Math.floor((s % 3600) / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
+};
+
 // Agrupa exercícios consecutivos unidos por "linkNext" (nome do exercício = unido ao PRÓXIMO da lista).
 // Grupo de 1 = exercício normal; 2 = biset; 3 = tri-set; 4+ = giant set.
 export function groupsOf(exercises, linkNext = []) {

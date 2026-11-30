@@ -1,4 +1,4 @@
-import { ACTIVITY, GOALS, estimateBf, bfOf, defaultSel, selValue, migrateProfile, presetAmount, WATER, waterPlan, sweatRefill, targets, macrosOf, sumMacros, suggestNext, volume, leanMass, bmrMifflin, bmrKatch, groupsOf, ssLabel, TECHS, describeSet, shortSet, goalText, fmtClock } from './calc.js';
+import { ACTIVITY, GOALS, estimateBf, bfOf, defaultSel, selValue, migrateProfile, presetAmount, WATER, waterPlan, sweatRefill, targets, macrosOf, sumMacros, suggestNext, suggestSets, setsOf, DEFAULT_SETS, fmtDur, fmtLive, volume, leanMass, bmrMifflin, bmrKatch, groupsOf, ssLabel, TECHS, describeSet, shortSet, goalText, fmtClock } from './calc.js';
 import { FOODS } from './foods.js';
 import { TACO_RAW } from './foods-taco.js';
 import { parseProtocol, toPlan, toSel, checkTaco, promptText, TEMPLATE } from './protocol.js';
@@ -54,6 +54,7 @@ function normalize(s) {
     s.linkNext = (s.linkNext || []).filter((n) => s.exercises.includes(n));
     s.goals = s.goals || {};
     for (const k of Object.keys(s.goals)) if (!s.exercises.includes(k)) delete s.goals[k];
+    for (const x of s.exercises) { s.goals[x] = s.goals[x] || {}; if (!(s.goals[x].sets > 0)) s.goals[x].sets = DEFAULT_SETS; } // número de séries sempre definido
   }
   delete out.customExercises;
   return out;
@@ -77,7 +78,7 @@ const defaultSession = (d) => {
 };
 const ui = {
   tab: 'treino', sub: '', focus: null, ss: {}, tech: 'normal', parts: null, dead: false, openGoal: null,
-  date: today(), session: defaultSession(today()), ex: '', kg: '', reps: '', rir: '1',
+  date: today(), session: defaultSession(today()), ex: '', kg: '', reps: '', rir: '1', extra: {},
   dietDate: today(), meal: 'Almoço', food: FOODS[0].id, grams: '', q: '', off: null,
   bodyDate: today(), bodyW: '', bodyBf: '', waterDate: today(), openDiet: null, protoOpen: null,
 };
@@ -220,6 +221,7 @@ function timerCard() {
     h('p', { class: 'muted' }, 'Toque num tempo para definir o padrão e iniciar agora. Se o exercício tiver descanso na meta, ele vale no lugar do padrão. O tempo descansado fica salvo na série.'));
 }
 
+let woTick = null;
 function viewTreino(app) {
   if (ui.sub === 'plano') return viewPlano(app);
   if (ui.sub === 'protocolo') return viewProtocolo(app);
@@ -259,14 +261,63 @@ function viewTreino(app) {
   };
   const doneN = (ex) => (w ? w.sets.filter((s) => s.ex === ex).length : 0);
   const metaLine = (ex) => {
-    const g = sess.goals[ex]; if (!g) return null;
-    const n = doneN(ex);
-    return `Meta: ${goalText(g)}${g.sets ? ` · hoje ${n}/${g.sets}${n >= g.sets ? ' ✓' : ''}` : ''}`;
+    const g = sess.goals[ex] || {}, N = setsOf(g), n = doneN(ex);
+    return `Meta: ${goalText({ ...g, sets: N })} · hoje ${n}/${N}${n >= N ? ' ✓' : ''}`;
   };
-  const sugOf = (ex, sets) => suggestNext(sets, {
-    lower: LOWER_RE.test(ex) || LOWER_RE.test(sessionName(ui.session)),
-    top: sess.goals[ex]?.repMax || 12, bottom: sess.goals[ex]?.repMin || 8,
-  });
+  const sugOf = (ex, sets) => {
+    const g = sess.goals[ex] || {};
+    return suggestSets(sets, { lower: LOWER_RE.test(ex) || LOWER_RE.test(sessionName(ui.session)), repMin: g.repMin || 8, repMax: g.repMax || 12, nSets: setsOf(g), inc: g.inc });
+  };
+  const tgtOf = (sug, n) => (sug ? sug.reps[Math.min(n, sug.reps.length - 1)] : null);
+  const repsTxt = (r) => (r.every((x) => x === r[0]) ? `${r.length}×${r[0]}` : r.join(' · ') + ' reps');
+  const goEx = (x) => { ui.ex = x; ui.tech = 'normal'; ui.parts = null; ui.kg = ''; ui.reps = ''; render(); };
+  const dropEmpty = () => { if (w && !w.sets.length && !w.start) state.workouts = state.workouts.filter((x) => x !== w); };
+
+  /* início e fim do treino */
+  const hhmm = (iso) => new Date(iso).toTimeString().slice(0, 5);
+  const startWorkout = () => { const wk = getWorkout(); wk.start = new Date().toISOString(); delete wk.end; save(); render(); toast('Treino iniciado'); };
+  const finishWorkout = () => { const wk = getWorkout(); wk.end = new Date().toISOString(); if (!wk.start) wk.start = wk.end; save(); render(); toast(`Treino finalizado · ${fmtDur(new Date(wk.end) - new Date(wk.start))} · ${n0(volume(wk.sets))} kg de volume`); };
+  const setTime = (which, val) => {
+    const wk = getWorkout(); if (!val) return;
+    const d = new Date(`${ui.date}T${val}:00`);
+    if (isNaN(d)) return;
+    const next = { start: wk.start, end: wk.end, [which]: d.toISOString() };
+    if (next.start && next.end && new Date(next.end) <= new Date(next.start)) return toast('O fim precisa ser depois do início');
+    Object.assign(wk, next); save(); render();
+  };
+  const running = w && w.start && !w.end;
+  clearInterval(woTick);
+  const woCard = (h('div', { class: 'card', 'data-wo': '1' }, h('h2', {}, 'Cronômetro do treino'),
+    !w || !w.start
+      ? [h('p', { class: 'muted' }, 'Toque quando começar para registrar o horário de início.'), h('button', { class: 'primary', 'data-wo-start': '1', onclick: startWorkout }, '▶️ Iniciar treino')]
+      : running
+        ? [h('div', { class: 'big', 'data-wo-clock': '1', style: 'font-size:34px;font-weight:700;color:var(--acc)' }, fmtLive(Date.now() - new Date(w.start))),
+            h('p', { class: 'muted' }, `Início às ${hhmm(w.start)}`), h('button', { class: 'primary', 'data-wo-end': '1', onclick: finishWorkout }, '🏁 Finalizar treino')]
+        : [h('div', { class: 'hint', 'data-wo-done': '1' }, `✅ Treino finalizado · ${hhmm(w.start)} às ${hhmm(w.end)} · duração ${fmtDur(new Date(w.end) - new Date(w.start))}`),
+            h('button', { class: 'ghost', 'data-wo-reopen': '1', onclick: () => { delete w.end; save(); render(); } }, 'Reabrir treino')],
+    w && w.start ? h('details', { style: 'margin-top:8px' }, h('summary', { class: 'muted' }, 'Ajustar horários'),
+      h('div', { class: 'row' },
+        h('div', {}, h('label', {}, 'Início'), h('input', { type: 'time', 'data-wo-t': 'start', value: hhmm(w.start), onchange: (e) => setTime('start', e.target.value) })),
+        w.end ? h('div', {}, h('label', {}, 'Fim'), h('input', { type: 'time', 'data-wo-t': 'end', value: hhmm(w.end), onchange: (e) => setTime('end', e.target.value) })) : null)) : null));
+  if (running) woTick = setInterval(() => {
+    const el = document.querySelector('[data-wo-clock]');
+    if (!el) return clearInterval(woTick);
+    el.textContent = fmtLive(Date.now() - new Date(w.start));
+  }, 1000);
+
+  /* meta de séries concluída: mais uma série ou próximo exercício */
+  const donePanel = (grp) => {
+    const N = Math.max(...grp.map((x) => setsOf(sess.goals[x]))), n = Math.max(...grp.map(doneN));
+    const key = `${ui.date}|${ui.session}|${grp[0]}`, extra = ui.extra[key] || 0;
+    if (n < N + extra) return null;
+    const gi = groups.findIndex((g) => g.includes(ui.ex)), next = groups[gi + 1] ? groups[gi + 1][0] : null;
+    const unit = grp.length > 1 ? 'rodada' : 'série';
+    return h('div', { 'data-done': '1' },
+      h('div', { class: 'hint' }, `✓ ${grp.join(' + ')}: ${n}/${N} ${unit}s concluídas`),
+      h('button', { 'data-more': '1', onclick: () => { ui.extra[key] = extra + 1; render(); } }, `➕ Fazer mais ${grp.length > 1 ? 'uma' : 'uma'} ${unit}`),
+      next ? h('button', { class: 'primary', 'data-next': '1', onclick: () => goEx(next) }, `➡️ Próximo exercício: ${next}`)
+        : [h('p', { class: 'muted' }, 'Esse foi o último exercício da sessão.'), running ? h('button', { class: 'primary', 'data-finish-inline': '1', onclick: finishWorkout }, '🏁 Finalizar treino') : null]);
+  };
   const deadBox = (get, set) => h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: get(), onchange: (e) => set(e.target.checked) }), 'Dead stop');
 
   app.append(h('div', { class: 'card' },
@@ -275,7 +326,12 @@ function viewTreino(app) {
       h('div', {}, h('label', {}, 'Sessão'), h('select', { value: ui.session, onchange: (e) => { ui.session = e.target.value; render(); } },
         plan.sessions.map((s) => h('option', { value: s.id }, s.name))))),
     plan.week[dow] ? null : h('p', { class: 'muted' }, `${DAYS[dow]} é dia de descanso no seu plano. Você ainda pode registrar um treino.`),
+    h('details', { 'data-prog': '1' }, h('summary', { class: 'muted' }, '💡 Progressão para hoje'),
+      exs.map((x) => { const l = lastSets(x, ui.date), s = l ? sugOf(x, l.sets) : null;
+        return h('div', { class: 'muted' }, `• ${x}: ` + (s ? `${n1(s.kg)} kg · ${repsTxt(s.reps)}${s.up ? ' ⬆ subir carga' : s.down ? ' ⬇ reduzir carga' : ''}` : 'sem histórico (escolha uma carga)')); })),
     h('button', { class: 'ghost', onclick: () => { ui.sub = 'plano'; render(); } }, '✏️ Editar meu plano')));
+
+  app.append(woCard);
 
   /* rodada de biset / tri-set / giant set */
   const ssForm = (grp) => {
@@ -286,10 +342,12 @@ function viewTreino(app) {
         const st = ui.ss[x];
         const lx = lastSets(x, ui.date);
         const sx = lx ? sugOf(x, lx.sets) : null;
+        if (sx && st.kg === '') st.kg = String(sx.kg).replace('.', ',');
+        if (sx && st.reps === '') st.reps = String(tgtOf(sx, doneN(x)));
         return h('div', { style: 'margin-top:12px' },
           h('div', { style: 'font-weight:600' }, x),
           metaLine(x) ? h('div', { class: 'muted' }, metaLine(x)) : null,
-          h('div', { class: 'muted' }, lx ? `Última vez (${fmtDate(lx.date)}): ${lx.sets.map(shortSet).join(' · ')}${sx ? ` → sugestão ${n1(sx.kg)}×${sx.reps}` : ''}` : 'Sem histórico ainda.'),
+          h('div', { class: 'muted' }, lx ? `Última vez (${fmtDate(lx.date)}): ${lx.sets.map(shortSet).join(' · ')}${sx ? ` → sugestão ${n1(sx.kg)}×${tgtOf(sx, doneN(x))}${sx.up ? ' (subir carga)' : sx.down ? ' (reduzir carga)' : ''}` : ''}` : 'Sem histórico ainda.'),
           h('div', { class: 'row' },
             h('div', {}, h('label', {}, 'Carga (kg)'), h('input', { type: 'text', inputmode: 'decimal', placeholder: 'kg', 'data-ss': x, value: st.kg, oninput: (e) => (st.kg = e.target.value) })),
             h('div', {}, h('label', {}, 'Repetições'), h('input', { type: 'text', inputmode: 'numeric', placeholder: 'reps', 'data-ssr': x, value: st.reps, oninput: (e) => (st.reps = e.target.value) })),
@@ -322,6 +380,10 @@ function viewTreino(app) {
     const last = ui.ex ? lastSets(ui.ex, ui.date) : null;
     const sug = last ? sugOf(ui.ex, last.sets) : null;
     const tech = ui.tech;
+    if (sug && (tech === 'normal' || tech === 'backoff')) {
+      if (ui.kg === '') ui.kg = String(sug.kg).replace('.', ',');
+      if (ui.reps === '') ui.reps = String(tgtOf(sug, doneN(ui.ex)));
+    }
     const wantLen = { drop: 2, rp: 3, myo: 4, cluster: 4 }[tech];
     if (wantLen && !ui.parts) ui.parts = Array.from({ length: wantLen }, () => ({ kg: '', reps: '' }));
     const kgInp = h('input', { type: 'text', inputmode: 'decimal', placeholder: 'kg', value: ui.kg, oninput: (e) => (ui.kg = e.target.value) });
@@ -356,7 +418,8 @@ function viewTreino(app) {
       metaLine(ui.ex) ? h('div', { class: 'hint' }, metaLine(ui.ex)) : null,
       last ? h('div', { class: 'muted', style: 'margin-top:8px' },
         `Última vez (${fmtDate(last.date)}): ` + last.sets.map(shortSet).join(' · '),
-        sug ? h('div', {}, `Sugestão: ${n1(sug.kg)} kg × ${sug.reps}${sug.up ? ' (subir carga)' : ''}`) : null)
+        sug ? [h('div', {}, `Sugestão: ${n1(sug.kg)} kg × ${tgtOf(sug, doneN(ui.ex))}${sug.up ? ' (subir carga)' : sug.down ? ' (reduzir carga)' : ''}`),
+          h('div', {}, `Séries de hoje: ${n1(sug.kg)} kg · ${repsTxt(sug.reps)}`), h('div', { 'data-why': '1' }, sug.why)] : null)
         : h('p', { class: 'muted' }, 'Sem histórico desse exercício ainda.'),
       h('label', {}, 'Técnica'),
       h('select', { 'data-tech': '1', value: tech, onchange: (e) => { ui.tech = e.target.value; ui.parts = null; render(); } }, TECH_OPTS.map(([v, l]) => h('option', { value: v }, l))),
@@ -402,9 +465,9 @@ function viewTreino(app) {
     h('h2', {}, 'Registrar série'),
     exs.length ? [
       h('label', {}, 'Exercício'),
-      h('select', { value: ui.ex, onchange: (e) => { ui.ex = e.target.value; ui.tech = 'normal'; ui.parts = null; render(); } },
-        exs.map((x) => h('option', { value: x }, (linked.has(x) ? '🔗 ' : '') + x))),
-      ...(group.length > 1 ? ssForm(group) : singleForm()),
+      h('select', { value: ui.ex, onchange: (e) => goEx(e.target.value) },
+        exs.map((x) => h('option', { value: x }, (linked.has(x) ? '🔗 ' : '') + x + ` (${doneN(x)}/${setsOf(sess.goals[x])}${doneN(x) >= setsOf(sess.goals[x]) ? ' ✓' : ''})`))),
+      ...(donePanel(group) ? [donePanel(group)] : group.length > 1 ? ssForm(group) : singleForm()),
     ] : h('p', { class: 'muted' }, 'Esta sessão ainda não tem exercícios. Adicione no plano.'),
     h('details', {}, h('summary', { class: 'muted' }, 'Adicionar exercício a esta sessão'),
       (() => {
@@ -412,7 +475,7 @@ function viewTreino(app) {
         return h('div', {}, inp, h('button', { class: 'primary', onclick: () => {
           const name = inp.value.trim();
           if (!name || exs.some((x) => x.toLowerCase() === name.toLowerCase())) return toast('Nome vazio ou já existe');
-          exs.push(name); ui.ex = name; save(); render();
+          exs.push(name); sess.goals[name] = { sets: DEFAULT_SETS }; ui.ex = name; ui.kg = ''; ui.reps = ''; save(); render();
         } }, 'Adicionar à sessão'));
       })())));
 
@@ -437,7 +500,7 @@ function viewTreino(app) {
           h('div', { class: 'l' }, `Rodada ${r + 1}: ` + grp.map((x) => (idx[x][r] === undefined ? `${x} —` : `${x} ${shortSet(sets[idx[x][r]])}${sets[idx[x][r]].deadStop ? ' (dead stop)' : ''}`)).join(' · ')),
           h('button', { class: 'ghost danger', 'aria-label': 'Remover rodada', onclick: () => {
             [...used].sort((a, b) => b - a).forEach((i) => w.sets.splice(i, 1));
-            if (!w.sets.length) state.workouts = state.workouts.filter((x) => x !== w);
+            dropEmpty();
             save(); render();
           } }, '✕')));
       }
@@ -451,7 +514,7 @@ function viewTreino(app) {
         h('div', { class: 'l' }, describeSet(s),
           s.rest ? h('span', { class: 'tag' }, `⏱ ${fmtClock(s.rest)}`) : null,
           h('span', { class: 'tag' }, `RIR ${s.rir}`)),
-        h('button', { class: 'ghost danger', 'aria-label': 'Remover série', onclick: () => { w.sets.splice(i, 1); if (!w.sets.length) state.workouts = state.workouts.filter((x) => x !== w); save(); render(); } }, '✕')));
+        h('button', { class: 'ghost danger', 'aria-label': 'Remover série', onclick: () => { w.sets.splice(i, 1); dropEmpty(); save(); render(); } }, '✕')));
     });
   }
   if (sets.length) card.append(h('p', { class: 'muted' }, `Volume total: ${n0(volume(sets))} kg`));
@@ -465,7 +528,7 @@ function historyCard(app) {
   if (hist.length) app.append(h('div', { class: 'card' }, h('h2', {}, 'Histórico recente'),
     hist.map((x) => h('div', { class: 'item' },
       h('div', { class: 'l' }, `${fmtDate(x.date)} · ${x.name || sessionName(x.session)}`),
-      h('div', { class: 'muted' }, `${x.sets.length} séries · ${n0(volume(x.sets))} kg`)))));
+      h('div', { class: 'muted' }, `${x.sets.length} séries · ${n0(volume(x.sets))} kg${x.start && x.end ? ` · ⏱ ${fmtDur(new Date(x.end) - new Date(x.start))}` : ''}`)))));
 }
 
 /* ---------- editor do plano ---------- */
@@ -473,7 +536,7 @@ function historyCard(app) {
 function goalBox(s, x) {
   const key = `${s.id}|${x}`;
   const g0 = s.goals[x] || {};
-  const label = () => '🎯 ' + (goalText(s.goals[x]) || 'Meta: definir');
+  const label = () => '🎯 ' + goalText({ ...(s.goals[x] || {}), sets: setsOf(s.goals[x]) });
   const sum = h('summary', { class: 'muted' }, label());
   const upd = (prop, val) => {
     const g = (s.goals[x] = s.goals[x] || {});
@@ -489,7 +552,12 @@ function goalBox(s, x) {
       onchange: (e) => { const v = parseInt(e.target.value, 10); upd(prop, v >= min ? v : null); } }));
   return h('details', { class: 'goal', open: ui.openGoal === key },
     sum,
-    h('div', { class: 'row' }, numField('Séries', 'sets', '3'), numField('Reps mín', 'repMin', '8'), numField('Reps máx', 'repMax', '12')),
+    h('div', { class: 'row' }, h('div', {}, h('label', {}, 'Séries (fixo)'),
+        h('input', { type: 'text', inputmode: 'numeric', placeholder: String(DEFAULT_SETS), 'data-goal': 'sets', value: String(setsOf(g0)), onchange: (e) => { const v = parseInt(e.target.value, 10); upd('sets', v >= 1 && v <= 20 ? v : DEFAULT_SETS); e.target.value = String(v >= 1 && v <= 20 ? v : DEFAULT_SETS); } })),
+      numField('Reps mín', 'repMin', '8'), numField('Reps máx', 'repMax', '12')),
+    h('div', {}, h('label', {}, 'Salto de carga na progressão (kg)'),
+      h('input', { type: 'text', inputmode: 'decimal', placeholder: 'padrão 2,5 (5 em pernas)', 'data-goal': 'inc', value: g0.inc != null ? String(g0.inc).replace('.', ',') : '',
+        onchange: (e) => { const v = num(e.target.value); upd('inc', v > 0 && v <= 50 ? v : null); } })),
     h('div', { class: 'row' },
       h('div', {}, h('label', {}, 'RIR'), h('select', { 'data-goal': 'rir', value: g0.rir != null ? String(g0.rir) : '', onchange: (e) => upd('rir', e.target.value === '' ? null : parseInt(e.target.value, 10)) },
         h('option', { value: '' }, '—'), ['0', '1', '2', '3', '4'].map((r) => h('option', { value: r }, r)))),
@@ -520,7 +588,7 @@ function viewPlano(app) {
       const name = addInp.value.trim();
       if (!name) return;
       if (s.exercises.some((x) => x.toLowerCase() === name.toLowerCase())) return toast('Esse exercício já está na sessão');
-      s.exercises.push(name); ui.openGoal = `${s.id}|${name}`; persist(`[data-add="${s.id}"]`); // já abre a meta para preencher
+      s.exercises.push(name); (s.goals[name] = s.goals[name] || {}).sets = DEFAULT_SETS; ui.openGoal = `${s.id}|${name}`; persist(`[data-add="${s.id}"]`); // já abre a meta para preencher
     };
     addInp.addEventListener('keydown', (e) => { if (e.key === 'Enter') add(); });
     const move = (i, d) => { const j = i + d; if (j < 0 || j >= s.exercises.length) return; [s.exercises[i], s.exercises[j]] = [s.exercises[j], s.exercises[i]]; persist(); };
