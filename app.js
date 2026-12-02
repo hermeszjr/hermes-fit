@@ -666,7 +666,7 @@ function dietPlanCard() {
       r.itens.map((i) => {
         const ok = i.taco && i.gramas && tacoById.get('taco:' + i.taco), done = ok && logged(r, i).length;
         return h('div', { class: 'item', style: 'padding:6px 0' },
-          h('div', { class: 'l' }, `${i.alimento}${i.gramas ? ` — ${n0(i.gramas)} g` : ''}`, i.obs ? h('div', { class: 'muted' }, i.obs) : null,
+          h('div', { class: 'l' }, h('b', { 'data-qty': '1', style: 'color:var(--acc)' }, i.gramas ? `${n0(i.gramas)} g` : 'Quantidade no obs.'), ` ${i.alimento}`, i.obs ? h('div', { class: 'muted' }, i.obs) : null,
             ok ? null : h('div', { class: 'muted' }, 'sem dados da TACO: não entra na conta')),
           ok ? h('button', { class: done ? 'ghost' : '', 'data-plan-item': i.taco, onclick: () => {
             if (done) state.meals = state.meals.filter((x) => !logged(r, i).some((y) => y.id === x.id));
@@ -703,6 +703,9 @@ function viewDieta(app) {
     bar('Carboidrato', tot.c, t.carbs, 'g'), bar('Gordura', tot.f, t.fat, 'g'),
     activeDiet() ? h('div', { class: 'hint', 'data-diet-src': '1' }, `Metas do protocolo "${activeDiet().nome}" (no lugar do cálculo do app).`) : null));
   const plan = dietPlanCard(); if (plan) app.append(plan);
+  else { const cand = state.protocols.find((x) => x.dieta && x.dieta.refeicoes.length);
+    if (cand) app.append(h('div', { class: 'card' }, h('div', { class: 'hint', style: 'margin-top:0' }, `O protocolo "${cand.nome}" tem dieta com as quantidades de cada refeição.`),
+      h('button', { 'data-diet-on': cand.id, style: 'margin-top:8px', onclick: () => { state.dietProto = cand.id; save(); render(); } }, 'Ver e usar a dieta do protocolo'))); }
 
   const grams = h('input', { type: 'text', inputmode: 'decimal', placeholder: 'g (pesado)', value: ui.grams, oninput: (e) => (ui.grams = e.target.value) });
   app.append(h('div', { class: 'card' }, h('h2', {}, 'Adicionar alimento'),
