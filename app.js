@@ -35,7 +35,7 @@ function toast(msg) {
 /* ---------- estado ---------- */
 const DEFAULT = {
   profile: { sex: 'm', age: 25, height: 175, weight: 75, bf: 0, bfManual: false, activity: 1.55, formula: 'mifflin', goal: 'both', sel: defaultSel() },
-  customFoods: [], plan: DEFAULT_PLAN, planSeen: false, settings: { rest: 90, auto: true, cup: 250, waterSel: { k: 'top' } }, workouts: [], meals: [], body: [], water: {}, protocols: [],
+  customFoods: [], plan: DEFAULT_PLAN, planSeen: false, settings: { rest: 90, auto: true, cup: 250, waterSel: { k: 'top' } }, workouts: [], meals: [], body: [], water: {}, protocols: [], dietProto: null,
 };
 // Garante o formato atual (também usado ao importar backups e ao migrar dados antigos).
 function normalize(s) {
@@ -643,6 +643,44 @@ function viewPlano(app) {
 }
 
 /* ---------- dieta ---------- */
+/* protocolo de dieta ativo: as metas e as refeições dele valem no lugar do cálculo do app */
+function activeDiet() { const p = state.protocols.find((x) => x.id === state.dietProto); return p && p.dieta ? p : null; }
+function effTargets(t) {
+  const p = activeDiet(); if (!p) return t;
+  const d = p.dieta, kcal = d.kcal || t.kcal, protein = d.proteina_g || t.protein, fat = d.gordura_g || t.fat;
+  return { ...t, kcal, protein, fat, carbs: d.carbo_g || Math.max(0, (kcal - protein * 4 - fat * 9) / 4) };
+}
+function dietPlanCard() {
+  const p = activeDiet(); if (!p) return null;
+  const date = ui.dietDate;
+  const logged = (r, i) => state.meals.filter((m) => m.date === date && m.meal === r.nome && m.foodId === 'taco:' + i.taco);
+  const card = h('div', { class: 'card', 'data-diet-plan': p.id }, h('h2', {}, 'Dieta do protocolo'),
+    h('div', { class: 'muted' }, `${p.nome}${p.coach ? ` · ${p.coach}` : ''} — o que comer em cada refeição`));
+  for (const r of p.dieta.refeicoes) {
+    const reg = r.itens.filter((i) => i.taco && i.gramas && tacoById.get('taco:' + i.taco));
+    const m = sumMacros(reg.map((i) => macrosOf(tacoById.get('taco:' + i.taco), i.gramas)));
+    const pending = reg.filter((i) => !logged(r, i).length);
+    card.append(h('div', { class: 'item', style: 'display:block', 'data-plan-meal': r.nome },
+      h('div', { class: 'l' }, h('b', {}, r.nome), r.horario ? h('span', { class: 'tag' }, r.horario) : null,
+        reg.length ? h('div', { class: 'muted' }, `${n0(m.k)} kcal · P ${n1(m.p)} · C ${n1(m.c)} · G ${n1(m.f)}`) : null),
+      r.itens.map((i) => {
+        const ok = i.taco && i.gramas && tacoById.get('taco:' + i.taco), done = ok && logged(r, i).length;
+        return h('div', { class: 'item', style: 'padding:6px 0' },
+          h('div', { class: 'l' }, `${i.alimento}${i.gramas ? ` — ${n0(i.gramas)} g` : ''}`, i.obs ? h('div', { class: 'muted' }, i.obs) : null,
+            ok ? null : h('div', { class: 'muted' }, 'sem dados da TACO: não entra na conta')),
+          ok ? h('button', { class: done ? 'ghost' : '', 'data-plan-item': i.taco, onclick: () => {
+            if (done) state.meals = state.meals.filter((x) => !logged(r, i).some((y) => y.id === x.id));
+            else state.meals.push({ id: uid(), date, meal: r.nome, foodId: 'taco:' + i.taco, g: i.gramas });
+            save(); render(); } }, done ? '✓ Feito' : 'Comi') : null);
+      }),
+      r.observacoes ? h('div', { class: 'muted' }, r.observacoes) : null,
+      pending.length > 1 ? h('button', { class: 'ghost', 'data-plan-all': r.nome, onclick: () => {
+        for (const i of pending) state.meals.push({ id: uid(), date, meal: r.nome, foodId: 'taco:' + i.taco, g: i.gramas });
+        save(); render(); toast('Refeição registrada'); } }, 'Comi tudo desta refeição') : null));
+  }
+  card.append(h('button', { class: 'ghost', 'data-diet-off': '1', onclick: () => { state.dietProto = null; save(); render(); toast('Voltou ao cálculo do app'); } }, 'Voltar ao cálculo do app'));
+  return card;
+}
 function bar(label, val, target, unit) {
   const pct = target > 0 ? Math.min(100, (val / target) * 100) : 0;
   return h('div', {},
@@ -652,7 +690,7 @@ function bar(label, val, target, unit) {
 
 function viewDieta(app) {
   const p = state.profile;
-  const t = targets(p);
+  const t0 = targets(p), t = effTargets(t0);
   if (!foodById(ui.food)) ui.food = FOODS[0].id;
   const day = state.meals.filter((m) => m.date === ui.dietDate && foodById(m.foodId));
   const tot = sumMacros(day.map((m) => macrosOf(foodById(m.foodId), m.g)));
@@ -662,13 +700,15 @@ function viewDieta(app) {
     h('label', {}, 'Dia'), h('input', { type: 'date', value: ui.dietDate, onchange: (e) => { ui.dietDate = e.target.value || today(); render(); } }),
     h('div', { style: 'margin-top:12px' }),
     bar('Calorias', tot.k, t.kcal, 'kcal'), bar('Proteína', tot.p, t.protein, 'g'),
-    bar('Carboidrato', tot.c, t.carbs, 'g'), bar('Gordura', tot.f, t.fat, 'g')));
+    bar('Carboidrato', tot.c, t.carbs, 'g'), bar('Gordura', tot.f, t.fat, 'g'),
+    activeDiet() ? h('div', { class: 'hint', 'data-diet-src': '1' }, `Metas do protocolo "${activeDiet().nome}" (no lugar do cálculo do app).`) : null));
+  const plan = dietPlanCard(); if (plan) app.append(plan);
 
   const grams = h('input', { type: 'text', inputmode: 'decimal', placeholder: 'g (pesado)', value: ui.grams, oninput: (e) => (ui.grams = e.target.value) });
   app.append(h('div', { class: 'card' }, h('h2', {}, 'Adicionar alimento'),
     h('div', { class: 'row' },
       h('div', {}, h('label', {}, 'Refeição'), h('select', { value: ui.meal, onchange: (e) => (ui.meal = e.target.value) },
-        ['Café da manhã', 'Almoço', 'Lanche', 'Pré-treino', 'Pós-treino', 'Jantar', 'Ceia'].map((m) => h('option', { value: m }, m)))),
+        [...new Set([...(activeDiet() ? activeDiet().dieta.refeicoes.map((r) => r.nome) : []), 'Café da manhã', 'Almoço', 'Lanche', 'Pré-treino', 'Pós-treino', 'Jantar', 'Ceia'])].map((m) => h('option', { value: m }, m)))),
       h('div', {}, h('label', {}, 'Gramas'), grams)),
     foodPicker(grams),
     h('button', { class: 'primary', onclick: () => {
@@ -691,7 +731,7 @@ function viewDieta(app) {
   }
   app.append(list);
 
-  app.append(profileCard(p, t));
+  app.append(profileCard(p, t0));
   app.append(customFoodCard());
 }
 
@@ -924,11 +964,11 @@ function protocolCard(p) {
     const alvo = [d.kcal && `${n0(d.kcal)} kcal`, d.proteina_g && `P ${n0(d.proteina_g)} g`, d.carbo_g && `C ${n0(d.carbo_g)} g`, d.gordura_g && `G ${n0(d.gordura_g)} g`].filter(Boolean).join(' · ');
     body.push(h('h2', { style: 'margin-top:14px' }, 'Dieta'));
     if (alvo) body.push(h('div', { class: 'hint' }, alvo));
-    if (d.kcal || d.proteina_g || d.gordura_g) body.push(h('button', { 'data-proto-diet': p.id, onclick: () => {
-      const sel = toSel(p, t.tdee, state.profile.weight);
-      if (!confirm('Usar kcal, proteína e gordura deste protocolo como suas metas? (o carboidrato é o que sobra das calorias)')) return;
-      state.profile.sel = { ...state.profile.sel, ...sel }; save(); toast('Metas atualizadas na aba Dieta');
-    } }, 'Usar estas metas na Dieta'));
+    const on = state.dietProto === p.id;
+    body.push(on
+      ? h('div', {}, h('div', { class: 'hint' }, '✅ Este protocolo está valendo na aba Dieta (metas e refeições).'),
+        h('button', { class: 'ghost', 'data-proto-diet-off': p.id, onclick: () => { state.dietProto = null; save(); render(); toast('Voltou ao cálculo do app'); } }, 'Voltar ao cálculo do app'))
+      : h('button', { 'data-proto-diet': p.id, onclick: () => { state.dietProto = p.id; save(); render(); toast('Dieta do protocolo ativada na aba Dieta'); } }, 'Usar este protocolo na Dieta'));
     for (const r of d.refeicoes) {
       const m = mealMacros(r), reg = r.itens.filter((i) => i.taco && i.gramas && tacoById.get('taco:' + i.taco));
       body.push(h('div', { class: 'item', style: 'display:block' },
@@ -966,7 +1006,7 @@ function protocolCard(p) {
   }
   for (const o of p.outros) body.push(h('div', {}, h('h2', { style: 'margin-top:14px' }, o.titulo || 'Outros'), h('p', { class: 'muted' }, o.texto)));
   body.push(h('button', { class: 'ghost danger', style: 'margin-top:14px', onclick: () => {
-    if (confirm(`Remover o protocolo "${p.nome}"?`)) { state.protocols = state.protocols.filter((x) => x.id !== p.id); save(); render(); }
+    if (confirm(`Remover o protocolo "${p.nome}"?`)) { state.protocols = state.protocols.filter((x) => x.id !== p.id); if (state.dietProto === p.id) state.dietProto = null; save(); render(); }
   } }, 'Remover protocolo'));
 
   return h('div', { class: 'card', 'data-proto': p.id }, h('details', { open, ontoggle: (e) => { if (e.target.open) ui.protoOpen = p.id; else if (ui.protoOpen === p.id) ui.protoOpen = null; } },
