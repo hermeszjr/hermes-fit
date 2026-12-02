@@ -95,6 +95,16 @@ function searchFoods(q) {
     .sort((a, b) => (b.n.startsWith(terms[0]) - a.n.startsWith(terms[0])) || a.n.length - b.n.length).slice(0, 8).map((r) => r.x);
 }
 
+// alimentos da TACO mais parecidos com um texto (palavras em comum; ignora plural e acento), do mais próximo ao menos
+function closestTaco(q, max = 8) {
+  const stem = (w) => w.replace(/(es|s)$/, '');
+  const ws = [...new Set(fold(q).split(/[^a-z0-9]+/).filter((w) => w.length >= 3).map(stem))];
+  if (!ws.length) return [];
+  return TACO.map((x) => { const nw = fold(x.name).split(/[^a-z0-9]+/).filter(Boolean).map(stem); const hit = ws.filter((w) => nw.some((n) => n === w || (w.length >= 4 && (n.startsWith(w) || w.startsWith(n) && n.length >= 4)))).length;
+    return { x, s: hit / ws.length + hit / (nw.length + 1) * 0.5 - (fold(x.name).startsWith(ws[0]) ? 0 : 0.05) }; })
+    .filter((r) => r.s > 0.3).sort((a, b) => b.s - a.s).slice(0, max).map((r) => r.x);
+}
+
 /* ---------- busca na internet (Open Food Facts) ---------- */
 // Base colaborativa e aberta de produtos embalados. Limite do serviço: ~10 buscas por minuto, então só busca ao tocar no botão.
 const OFF = 'https://world.openfoodfacts.org';
@@ -663,15 +673,30 @@ function dietPlanCard() {
     card.append(h('div', { class: 'item', style: 'display:block', 'data-plan-meal': r.nome },
       h('div', { class: 'l' }, h('b', {}, r.nome), r.horario ? h('span', { class: 'tag' }, r.horario) : null,
         reg.length ? h('div', { class: 'muted' }, `${n0(m.k)} kcal · P ${n1(m.p)} · C ${n1(m.c)} · G ${n1(m.f)}`) : null),
-      r.itens.map((i) => {
-        const ok = i.taco && i.gramas && tacoById.get('taco:' + i.taco), done = ok && logged(r, i).length;
-        return h('div', { class: 'item', style: 'padding:6px 0' },
-          h('div', { class: 'l' }, h('b', { 'data-qty': '1', style: 'color:var(--acc)' }, i.gramas ? `${n0(i.gramas)} g` : 'Quantidade no obs.'), ` ${i.alimento}`, i.obs ? h('div', { class: 'muted' }, i.obs) : null,
-            ok ? null : h('div', { class: 'muted' }, 'sem dados da TACO: não entra na conta')),
-          ok ? h('button', { class: done ? 'ghost' : '', 'data-plan-item': i.taco, onclick: () => {
-            if (done) state.meals = state.meals.filter((x) => !logged(r, i).some((y) => y.id === x.id));
-            else state.meals.push({ id: uid(), date, meal: r.nome, foodId: 'taco:' + i.taco, g: i.gramas });
-            save(); render(); } }, done ? '✓ Feito' : 'Comi') : null);
+      r.itens.map((i, ix) => {
+        const tf = i.taco && tacoById.get('taco:' + i.taco), ok = tf && i.gramas, done = ok && logged(r, i).length;
+        const key = r.nome + '|' + ix, fixing = ui.tacoFix && ui.tacoFix.key === key;
+        const q = fixing ? ui.tacoFix.q : '';
+        const cands = fixing ? closestTaco(q) : [];
+        return h('div', { style: 'padding:6px 0;border-top:1px solid var(--line)', 'data-plan-row': key },
+          h('div', { class: 'item', style: 'padding:0;border:0' },
+            h('div', { class: 'l' }, h('b', { 'data-qty': '1', style: 'color:var(--acc)' }, i.gramas ? `${n0(i.gramas)} g` : 'Quantidade no obs.'), ` ${i.alimento}`, i.obs ? h('div', { class: 'muted' }, i.obs) : null,
+              tf ? h('div', { class: 'muted' }, `TACO: ${tf.name}${i.gramas ? ` · ${n0(tf.k * i.gramas / 100)} kcal` : ''}`) : h('div', { class: 'muted' }, 'sem dados da TACO: não entra na conta')),
+            ok ? h('button', { class: done ? 'ghost' : '', 'data-plan-item': i.taco, onclick: () => {
+              if (done) state.meals = state.meals.filter((x) => !logged(r, i).some((y) => y.id === x.id));
+              else state.meals.push({ id: uid(), date, meal: r.nome, foodId: 'taco:' + i.taco, g: i.gramas });
+              save(); render(); } }, done ? '✓ Feito' : 'Comi') : null),
+          h('button', { class: 'ghost', 'data-taco-find': key, style: 'margin-top:6px', onclick: () => {
+            ui.tacoFix = fixing ? null : { key, q: i.alimento }; render(); } }, fixing ? 'Fechar busca' : tf ? '🔎 Trocar na TACO' : '🔎 Procurar na TACO'),
+          fixing ? h('div', { 'data-taco-box': '1' },
+            h('input', { type: 'text', 'data-taco-q': '1', value: q, placeholder: 'Ex.: arroz, frango grelhado',
+              oninput: (e) => { ui.tacoFix.q = e.target.value; const box = e.target.closest('[data-taco-box]'); const pos = e.target.selectionStart; render(); const n = document.querySelector('[data-taco-q]'); if (n) { n.focus(); n.setSelectionRange(pos, pos); } } }),
+            cands.length ? h('p', { class: 'muted' }, 'Mais parecidos primeiro. Toque para usar no lugar:') : h('p', { class: 'muted' }, 'Nada parecido. Tente outra palavra (ex.: só "arroz").'),
+            cands.map((x) => h('button', { class: 'opt', 'data-taco-pick': x.id, onclick: () => {
+              i.taco = +x.id.slice(5); ui.tacoFix = null; save(); render(); toast('Alimento trocado'); } },
+              h('span', {}, h('b', {}, x.name), h('div', { class: 'muted' }, i.gramas
+                ? `${n0(x.k * i.gramas / 100)} kcal · P ${n1(x.p * i.gramas / 100)} · C ${n1(x.c * i.gramas / 100)} · G ${n1(x.f * i.gramas / 100)} em ${n0(i.gramas)} g`
+                : `${n0(x.k)} kcal · P ${n1(x.p)} · C ${n1(x.c)} · G ${n1(x.f)} por 100 g`))))) : null);
       }),
       r.observacoes ? h('div', { class: 'muted' }, r.observacoes) : null,
       pending.length > 1 ? h('button', { class: 'ghost', 'data-plan-all': r.nome, onclick: () => {
