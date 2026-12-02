@@ -5,7 +5,10 @@
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
 html, body { margin: 0; background: var(--bg); color: var(--text);
   font: 16px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
-#app { max-width: 640px; margin: 0 auto; padding: calc(env(safe-area-inset-top) + 14px) 14px 160px; }
+/* layout em coluna (sem position:fixed): evita o bug do iOS em que nav/timer ficam no meio da tela depois do teclado */
+html, body { height: 100%; overflow: hidden; }
+body { height: 100vh; height: 100dvh; display: flex; flex-direction: column; }
+#app { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; width: 100%; max-width: 640px; margin: 0 auto; padding: calc(env(safe-area-inset-top) + 14px) 14px 40px; }
 h1 { font-size: 22px; margin: 4px 0 12px; }
 h2 { font-size: 15px; margin: 0 0 10px; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; }
 .card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 14px; margin-bottom: 12px; }
@@ -33,7 +36,7 @@ button.danger { color: var(--bad); }
 details summary { cursor: pointer; font-weight: 600; padding: 4px 0; }
 .calc { font-size: 13px; color: var(--muted); margin: 6px 0 0; padding-left: 18px; }
 .calc li { margin-bottom: 4px; }
-nav#nav { position: fixed; left: 0; right: 0; bottom: 0; display: flex; background: rgba(15,18,24,.95);
+nav#nav { flex: 0 0 auto; order: 3; display: flex; background: rgba(15,18,24,.95);
   border-top: 1px solid var(--line); padding-bottom: env(safe-area-inset-bottom); backdrop-filter: blur(10px); }
 nav#nav button { flex: 1; background: none; border: 0; border-radius: 0; color: var(--muted); padding: 12px 4px; font-size: 13px; }
 nav#nav button.on { color: var(--acc); }
@@ -41,13 +44,13 @@ nav#nav button.on { color: var(--acc); }
   padding: 8px 14px; border-radius: 10px; opacity: 0; pointer-events: none; transition: opacity .2s; font-size: 14px; }
 #toast.on { opacity: 1; }
 svg.chart { width: 100%; height: 160px; display: block; }
-@media (min-width: 700px) { #app { padding-bottom: 170px; } }
+@media (min-width: 700px) { #app { padding-bottom: 40px; } }
 
 .item.ss { border-left: 3px solid var(--acc); padding-left: 10px; }
 button.ghost.on { color: var(--acc); background: rgba(52, 211, 153, .15); }
 button:disabled { opacity: .35; cursor: default; }
 
-#timer { position: fixed; left: 10px; right: 10px; bottom: calc(58px + env(safe-area-inset-bottom)); max-width: 620px; margin: 0 auto;
+#timer { flex: 0 0 auto; order: 2; width: calc(100% - 20px); max-width: 620px; margin: 0 auto 8px;
   display: flex; align-items: center; gap: 8px; background: var(--card2); border: 1px solid var(--acc); border-radius: 14px; padding: 8px 10px; z-index: 5; }
 #timer:empty { display: none; }
 #timer .tt { flex: 1; font-size: 22px; font-weight: 700; font-variant-numeric: tabular-nums; }

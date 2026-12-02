@@ -126,7 +126,7 @@ async function offSearch(q) {
 const TABS = [['treino', '🏋️ Treino'], ['dieta', '🍽️ Dieta'], ['agua', '💧 Água'], ['corpo', '📈 Corpo'], ['config', '⚙️ Dados']];
 function renderNav() {
   const nav = document.getElementById('nav'); nav.replaceChildren();
-  for (const [id, label] of TABS) { const i = label.indexOf(' '); nav.append(h('button', { class: ui.tab === id ? 'on' : '', onclick: () => { ui.tab = id; render(); window.scrollTo(0, 0); } }, h('span', { class: 'ni' }, label.slice(0, i)), ' ', h('small', {}, label.slice(i + 1)))); }
+  for (const [id, label] of TABS) { const i = label.indexOf(' '); nav.append(h('button', { class: ui.tab === id ? 'on' : '', onclick: () => { ui.tab = id; render(); document.getElementById('app').scrollTop = 0; } }, h('span', { class: 'ni' }, label.slice(0, i)), ' ', h('small', {}, label.slice(i + 1)))); }
 }
 function render() {
   renderNav();
@@ -570,10 +570,10 @@ function goalBox(s, x) {
 function viewPlano(app) {
   const plan = state.plan;
   const persist = (focus) => { save(); ui.focus = focus || null; render(); };
-  app.append(h('button', { class: 'ghost', onclick: () => { ui.sub = ''; render(); window.scrollTo(0, 0); } }, '← Voltar ao treino'));
+  app.append(h('button', { class: 'ghost', onclick: () => { ui.sub = ''; render(); document.getElementById('app').scrollTop = 0; } }, '← Voltar ao treino'));
   app.append(h('h1', {}, 'Meu plano'));
   app.append(h('div', { class: 'card' }, h('p', { class: 'muted' }, 'Recebeu um protocolo de treino e dieta do seu coach? Importe e use como seu plano.'),
-    h('button', { 'data-open-proto': '1', onclick: () => { ui.sub = 'protocolo'; render(); window.scrollTo(0, 0); } }, '📋 Protocolo do coach')));
+    h('button', { 'data-open-proto': '1', onclick: () => { ui.sub = 'protocolo'; render(); document.getElementById('app').scrollTop = 0; } }, '📋 Protocolo do coach')));
 
   app.append(h('div', { class: 'card' }, h('h2', {}, 'Semana'),
     plan.sessions.length ? [1, 2, 3, 4, 5, 6, 0].map((d) => h('div', { class: 'item' },
@@ -885,7 +885,7 @@ const downloadText = (text, name) => {
   document.body.append(a); a.click(); a.remove();
 };
 function viewProtocolo(app) {
-  app.append(h('button', { class: 'ghost', 'data-back-plan': '1', onclick: () => { ui.sub = 'plano'; render(); window.scrollTo(0, 0); } }, '← Voltar ao meu plano'));
+  app.append(h('button', { class: 'ghost', 'data-back-plan': '1', onclick: () => { ui.sub = 'plano'; render(); document.getElementById('app').scrollTop = 0; } }, '← Voltar ao meu plano'));
   app.append(h('h1', {}, 'Protocolo do coach'));
   app.append(h('div', { class: 'card' }, h('h2', {}, 'Importar protocolo'),
     h('p', { class: 'muted' }, 'Recebeu um protocolo do seu coach em PDF? O Claude converte o PDF em um arquivo .json que este app entende. Depois é só escolher o arquivo abaixo: o app monta o protocolo com dieta, treino e suplementos.'),
