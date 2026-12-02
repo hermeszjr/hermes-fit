@@ -759,7 +759,10 @@ function viewDieta(app) {
   }
   app.append(list);
 
-  app.append(profileCard(p, t0));
+  if (activeDiet()) {
+    app.append(h('details', { class: 'card', 'data-calc-hidden': '1' }, h('summary', {}, 'Dados pessoais e cálculo do app'),
+      h('p', { class: 'muted' }, 'Você está usando o protocolo, então o cálculo do app não é usado nas metas. Estes dados só servem para água e % de gordura.'), profileCard(p, t0)));
+  } else app.append(profileCard(p, t0));
   app.append(customFoodCard());
 }
 
@@ -1219,6 +1222,9 @@ function viewCorpo(app) {
 /* ---------- dados ---------- */
 function viewConfig(app) {
   app.append(h('h1', {}, 'Dados'));
+  const ver = h('span', { 'data-version': '1' }, '…');
+  if (window.caches) caches.keys().then((ks) => { const k = ks.filter((x) => x.startsWith('hermes-fit-v')).sort().pop(); ver.textContent = k ? k.replace('hermes-fit-', '') : 'sem cache'; });
+  app.append(h('p', { class: 'muted' }, 'Versão do app neste aparelho: ', ver));
   app.append(h('div', { class: 'card' }, h('h2', {}, 'Instalar no celular'),
     h('p', { class: 'muted' }, 'iPhone: abra no Safari → botão Compartilhar → "Adicionar à Tela de Início". No PC: use o ícone de instalar na barra do Chrome/Edge.')));
   app.append(h('div', { class: 'card' }, h('h2', {}, 'Backup'),
@@ -1244,4 +1250,13 @@ function viewConfig(app) {
 
 /* ---------- início ---------- */
 render();
-if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').catch(() => {});
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.register('./sw.js').catch(() => {});
+  // quando uma versão nova assume, recarrega uma vez (se não estiver digitando) para o celular não ficar preso na antiga
+  let had = !!navigator.serviceWorker.controller, reloaded = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!had) { had = true; return; }
+    const typing = document.activeElement && /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName);
+    if (!reloaded && !typing) { reloaded = true; location.reload(); }
+  });
+}
