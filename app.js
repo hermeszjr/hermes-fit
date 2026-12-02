@@ -1251,7 +1251,7 @@ function viewConfig(app) {
 /* ---------- início ---------- */
 render();
 if ('serviceWorker' in navigator) {
-  navigator.serviceWorker.register('./sw.js').catch(() => {});
+  navigator.serviceWorker.register('./sw.js', { updateViaCache: 'none' }).then((r) => { r.update().catch(() => {}); }).catch(() => {});
   // quando uma versão nova assume, recarrega uma vez (se não estiver digitando) para o celular não ficar preso na antiga
   let had = !!navigator.serviceWorker.controller, reloaded = false;
   navigator.serviceWorker.addEventListener('controllerchange', () => {
