@@ -16,3 +16,7 @@ create policy "ver os próprios dados" on public.user_data for select using (aut
 create policy "criar os próprios dados" on public.user_data for insert with check (auth.uid() = user_id);
 create policy "atualizar os próprios dados" on public.user_data for update using (auth.uid() = user_id) with check (auth.uid() = user_id);
 create policy "apagar os próprios dados" on public.user_data for delete using (auth.uid() = user_id);
+
+-- Permissão de uso para quem está logado (projetos novos do Supabase não concedem sozinhos).
+grant usage on schema public to authenticated;
+grant select, insert, update, delete on public.user_data to authenticated;
