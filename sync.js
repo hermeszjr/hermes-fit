@@ -20,7 +20,7 @@ export function friendly(e) {
   if (m.includes('valid email') || m.includes('invalid format') || m.includes('unable to validate email')) return 'E-mail inválido.';
   if (m.includes('rate limit') || m.includes('too many') || (e && e.status === 429)) return 'Muitas tentativas em pouco tempo. Espere alguns minutos e tente de novo.';
   if (m.includes('same password') || m.includes('different from the old')) return 'Escolha uma senha diferente da anterior.';
-  return 'Não deu certo agora. Tente de novo em instantes.';
+  return 'Não deu certo agora. Tente de novo em instantes.' + (e && e.status ? ` (detalhe: ${e.status} ${String(e.message).slice(0, 140)})` : '');
 }
 
 async function call(path, { method = 'GET', body, token, headers = {} } = {}) {
