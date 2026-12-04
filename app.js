@@ -3,6 +3,7 @@ import { FOODS } from './foods.js';
 import { TACO_RAW } from './foods-taco.js';
 import { parseProtocol, toPlan, toSel, checkTaco, promptText, TEMPLATE } from './protocol.js';
 import { DEFAULT_PLAN, DAYS, LOWER_RE } from './plan.js';
+import * as sb from './sync.js';
 
 /* ---------- utilidades ---------- */
 const KEY = 'hermes-fit-v1';
@@ -67,16 +68,68 @@ function load() {
   return structuredClone(DEFAULT);
 }
 let state = load();
+/* ---------- conta e sincronização ---------- */
+const SYNC_KEY = 'hermes-fit-sync', WELCOME_KEY = 'hermes-fit-welcome';
+const syncMeta = () => { try { return JSON.parse(localStorage.getItem(SYNC_KEY) || '{}'); } catch { return {}; } };
+const setMeta = (m) => localStorage.setItem(SYNC_KEY, JSON.stringify({ ...syncMeta(), ...m }));
+let quiet = false, pushT = null, syncing = false;
+const sync = { st: sb.getAuth() ? 'pending' : 'off', at: null, err: '', conflict: null, adopted: false };
 function save() {
   try { localStorage.setItem(KEY, JSON.stringify(state)); }
   catch { toast('Não consegui salvar (armazenamento cheio ou bloqueado)'); }
+  if (!quiet) { setMeta({ mod: Date.now() }); schedulePush(); }
 }
+function schedulePush() {
+  if (!sb.getAuth()) return;
+  sync.st = 'pending'; clearTimeout(pushT); pushT = setTimeout(() => syncNow(), 1500);
+}
+// sem dados próprios ainda (instalação nova): pode receber os dados da conta sem perguntar
+const isFresh = () => !state.workouts.length && !state.meals.length && !state.body.length && !state.protocols.length && !Object.keys(state.water).length && !state.planSeen;
+function adopt(remote) {
+  quiet = true; state = normalize(remote.data); ui.session = defaultSession(ui.date); ui.ex = ''; save(); quiet = false;
+  setMeta({ at: remote.updated_at, syncedMod: syncMeta().mod || 0 }); sync.adopted = true; sync.conflict = null;
+}
+function renderIfIdle() {
+  const a = document.activeElement;
+  if (a && ['INPUT', 'SELECT', 'TEXTAREA'].includes(a.tagName)) return;
+  render();
+}
+async function syncNow() {
+  if (!sb.getAuth() || syncing) return;
+  syncing = true; sync.err = '';
+  try {
+    const m = syncMeta(), mod = m.mod || 0, dirty = mod > (m.syncedMod || 0);
+    const remote = await sb.pull();
+    if (!sb.getAuth()) { sync.st = 'off'; return; }
+    if (!remote) { setMeta({ at: await sb.push(state), syncedMod: mod }); }
+    else if (!m.at) { // primeira ligação desta conta com este aparelho
+      if (isFresh()) adopt(remote);
+      else if (JSON.stringify(normalize(structuredClone(remote.data))) === JSON.stringify(state)) setMeta({ at: remote.updated_at, syncedMod: mod });
+      else sync.conflict = { remote };
+    } else if (remote.updated_at !== m.at) { // há novidade na conta
+      if (!dirty) adopt(remote); else sync.conflict = { remote };
+    } else if (dirty) { setMeta({ at: await sb.push(state), syncedMod: mod }); }
+    sync.st = sync.conflict ? 'conflict' : 'ok'; sync.at = Date.now();
+  } catch (e) { sync.st = e.offline ? 'offline' : 'error'; sync.err = sb.friendly(e); }
+  finally {
+    syncing = false;
+    const m2 = syncMeta(); if (sync.st === 'ok' && (m2.mod || 0) > (m2.syncedMod || 0)) schedulePush();
+    if (ui.tab === 'config' || sync.conflict || sync.adopted || ui.welcome) { sync.adopted ? render() : renderIfIdle(); }
+  }
+}
+const resolveConflict = async (useRemote) => {
+  const c = sync.conflict; if (!c) return; sync.conflict = null;
+  if (useRemote) adopt(c.remote);
+  else { try { setMeta({ at: await sb.push(state), syncedMod: syncMeta().mod || 0 }); } catch (e) { sync.st = e.offline ? 'offline' : 'error'; sync.err = sb.friendly(e); render(); return; } }
+  sync.st = 'ok'; sync.at = Date.now(); render(); toast(useRemote ? 'Dados da conta carregados' : 'Conta atualizada com os dados deste aparelho');
+};
 
 const defaultSession = (d) => {
   const id = state.plan.week[weekday(d)];
   return state.plan.sessions.some((s) => s.id === id) ? id : (state.plan.sessions[0]?.id ?? '');
 };
 const ui = {
+  welcome: (localStorage.getItem(KEY) === null && !localStorage.getItem(WELCOME_KEY)) ? { step: 'start' } : null,
   tab: 'treino', sub: '', focus: null, ss: {}, tech: 'normal', parts: null, dead: false, openGoal: null,
   date: today(), session: defaultSession(today()), ex: '', kg: '', reps: '', rir: '1', extra: {},
   dietDate: today(), meal: 'Almoço', food: FOODS[0].id, grams: '', q: '', off: null,
@@ -132,6 +185,120 @@ async function offSearch(q) {
   } finally { clearTimeout(to); }
 }
 
+
+/* ---------- primeiro acesso / conta ---------- */
+function finishWelcome(openProto) {
+  localStorage.setItem(WELCOME_KEY, '1'); ui.welcome = null; ui.tab = 'treino'; ui.sub = '';
+  if (openProto) { state.planSeen = true; save(); ui.sub = 'protocolo'; }
+  render(); document.getElementById('app').scrollTop = 0;
+}
+function viewWelcome(app) {
+  const w = ui.welcome, set = (o) => { Object.assign(w, o); render(); };
+  const back = w.overlay ? h('button', { class: 'ghost', 'data-w-back': '1', onclick: () => { ui.welcome = null; render(); } }, '← Voltar') : null;
+  const msg = w.msg ? h('p', { class: w.err ? 'hint err' : 'hint', 'data-w-msg': '1' }, w.msg) : null;
+  const wrap = (...k) => app.append(h('div', { class: 'welcome' }, h('div', { class: 'logo' }, '💪'), h('h1', {}, 'Hermes Fit'), ...k));
+  const input = (label, attrs) => h('div', {}, h('label', {}, label), h('input', attrs));
+  const val = (n) => document.querySelector(`[data-w-in="${n}"]`).value.trim();
+  const run = async (fn) => {
+    if (w.busy) return; w.busy = true; w.msg = ''; w.err = false;
+    try { await fn(); } catch (e) { w.msg = sb.friendly(e); w.err = true; }
+    w.busy = false; render();
+  };
+
+  if (w.step === 'start') return wrap(back,
+    h('p', { class: 'muted' }, 'Treino, dieta, água e corpo em um só lugar, com progressão automática e o protocolo do seu coach.'),
+    h('div', { class: 'card' }, h('b', {}, 'Com conta'), h('p', { class: 'muted', style: 'margin:4px 0 12px' }, 'Seus dados ficam guardados e aparecem em qualquer aparelho.'),
+      h('button', { class: 'primary', 'data-w': 'signup', onclick: () => set({ step: 'auth', mode: 'signup', msg: '' }) }, 'Criar conta'),
+      h('button', { class: 'ghost', 'data-w': 'login', style: 'margin-top:8px', onclick: () => set({ step: 'auth', mode: 'login', msg: '' }) }, 'Já tenho conta · Entrar')),
+    w.overlay ? null : h('div', { class: 'card' }, h('b', {}, 'Sem conta'), h('p', { class: 'muted', style: 'margin:4px 0 12px' }, 'Os dados ficam só neste aparelho. Você pode criar uma conta depois, em Dados.'),
+      h('button', { class: 'ghost', 'data-w': 'local', onclick: () => set({ step: 'how', msg: '' }) }, 'Usar sem conta')));
+
+  if (w.step === 'auth' || w.step === 'forgot') {
+    const signup = w.mode === 'signup', forgot = w.step === 'forgot';
+    return wrap(h('h2', {}, forgot ? 'Recuperar senha' : signup ? 'Criar conta' : 'Entrar'),
+      h('form', { onsubmit: (e) => { e.preventDefault(); run(async () => {
+        const email = val('email').toLowerCase(); w.email = email;
+        if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw new Error('valid email');
+        if (forgot) { await sb.recover(email); w.msg = 'Se existir uma conta com este e-mail, enviamos um link para criar uma nova senha.'; return; }
+        const pw = val('pw');
+        if (signup && pw.length < 8) throw new Error('weak');
+        if (signup) {
+          const r = await sb.signUp(email, pw);
+          if (r.needsConfirm) { w.step = 'confirm'; return; }
+        } else await sb.signIn(email, pw);
+        setMeta({ at: null, syncedMod: 0 }); sync.st = 'pending'; sync.adopted = false;
+        await syncNow();
+        if (sync.adopted) return finishWelcome(false);
+        if (w.overlay || sync.conflict) { ui.welcome = null; localStorage.setItem(WELCOME_KEY, '1'); toast(signup ? 'Conta criada! Seus dados estão guardados.' : 'Conectado'); return; }
+        w.step = 'how';
+      }); } },
+        input('E-mail', { type: 'email', 'data-w-in': 'email', autocomplete: 'email', inputmode: 'email', autocapitalize: 'none', value: w.email || '', required: true }),
+        forgot ? null : input('Senha', { type: 'password', 'data-w-in': 'pw', autocomplete: signup ? 'new-password' : 'current-password', placeholder: signup ? 'mínimo 8 caracteres' : '', required: true }),
+        msg,
+        h('button', { class: 'primary', type: 'submit', 'data-w-go': '1', disabled: w.busy ? true : null, style: 'margin-top:12px' }, w.busy ? 'Aguarde…' : forgot ? 'Enviar link' : signup ? 'Criar conta' : 'Entrar')),
+      !forgot && !signup ? h('button', { class: 'ghost', 'data-w': 'forgot', style: 'margin-top:8px', onclick: () => set({ step: 'forgot', msg: '' }) }, 'Esqueci minha senha') : null,
+      h('button', { class: 'ghost', style: 'margin-top:8px', onclick: () => set(forgot ? { step: 'auth', mode: 'login', msg: '' } : { mode: signup ? 'login' : 'signup', msg: '' }) },
+        forgot ? '← Voltar para entrar' : signup ? 'Já tenho conta · Entrar' : 'Não tenho conta · Criar'),
+      h('button', { class: 'ghost', style: 'margin-top:8px', onclick: () => set({ step: 'start', msg: '' }) }, '← Voltar'));
+  }
+
+  if (w.step === 'confirm') return wrap(h('h2', {}, 'Confirme seu e-mail'),
+    h('p', { class: 'muted' }, `Enviamos um link para ${w.email}. Toque nele para confirmar e depois volte aqui para entrar. Se não achar, olhe a caixa de spam.`),
+    h('button', { class: 'primary', 'data-w': 'confirmed', onclick: () => set({ step: 'auth', mode: 'login', msg: '' }) }, 'Já confirmei · Entrar'));
+
+  if (w.step === 'newpw') return wrap(h('h2', {}, 'Nova senha'),
+    h('form', { onsubmit: (e) => { e.preventDefault(); run(async () => {
+      const pw = val('pw'); if (pw.length < 8) throw new Error('weak');
+      await sb.setPassword(pw); toast('Senha alterada'); setMeta({ at: null, syncedMod: 0 }); await syncNow(); finishWelcome(false);
+    }); } }, input('Nova senha', { type: 'password', 'data-w-in': 'pw', autocomplete: 'new-password', placeholder: 'mínimo 8 caracteres', required: true }), msg,
+      h('button', { class: 'primary', type: 'submit', style: 'margin-top:12px' }, 'Salvar senha')));
+
+  if (w.step === 'data') {
+    const p = state.profile;
+    const f = (label, key, ph) => h('div', {}, h('label', {}, label), h('input', { type: 'text', inputmode: 'decimal', 'data-w-in': key, value: String(p[key]).replace('.', ','), placeholder: ph }));
+    return wrap(h('h2', {}, 'Seus dados'),
+      h('p', { class: 'muted' }, 'Servem para calcular calorias, água e % de gordura. Dá para mudar depois na aba Dieta.'),
+      h('div', { class: 'row' }, h('div', {}, h('label', {}, 'Sexo'), h('select', { 'data-w-in': 'sex', value: p.sex }, h('option', { value: 'm' }, 'Masculino'), h('option', { value: 'f' }, 'Feminino'))), f('Idade', 'age', 'anos')),
+      h('div', { class: 'row' }, f('Altura (cm)', 'height', 'cm'), f('Peso (kg)', 'weight', 'kg')),
+      h('label', {}, 'Objetivo'), h('select', { 'data-w-in': 'goal', value: p.goal }, Object.entries(GOALS).map(([k, g]) => h('option', { value: k }, g.label))),
+      msg,
+      h('button', { class: 'primary', 'data-w': 'data-next', style: 'margin-top:12px', onclick: () => {
+        const v = (k) => num(document.querySelector(`[data-w-in="${k}"]`).value);
+        const age = v('age'), height = v('height'), weight = v('weight');
+        if (!(age >= 10 && age <= 100 && height >= 100 && height <= 230 && weight >= 30 && weight <= 300)) { set({ msg: 'Confira idade, altura e peso.', err: true }); return; }
+        const goal = document.querySelector('[data-w-in="goal"]').value;
+        Object.assign(p, { sex: document.querySelector('[data-w-in="sex"]').value, age, height, weight });
+        if (p.goal !== goal) { p.goal = goal; p.sel = defaultSel(); }
+        save(); finishWelcome(false);
+      } }, 'Continuar'));
+  }
+
+  // 'how': como começar
+  return wrap(h('h2', {}, 'Como você quer começar?'),
+    h('p', { class: 'muted' }, 'Escolha o caminho mais direto para você. Dá para mudar depois.'),
+    h('div', { class: 'card' }, h('b', {}, 'Seguir pelos cálculos do app'),
+      h('p', { class: 'muted', style: 'margin:4px 0 12px' }, 'O app calcula calorias, macros e água com os seus dados e traz um plano de treino pronto para você editar.'),
+      h('button', { class: 'primary', 'data-w': 'how-app', onclick: () => set({ step: 'data', msg: '' }) }, 'Usar os cálculos do app')),
+    h('div', { class: 'card' }, h('b', {}, 'Já tenho um protocolo do meu coach'),
+      h('p', { class: 'muted', style: 'margin:4px 0 12px' }, 'Você vai direto para a tela de importar o protocolo, com o passo a passo e o arquivo de instruções para o Claude.'),
+      h('button', { class: 'ghost', 'data-w': 'how-proto', onclick: () => finishWelcome(true) }, 'Tenho um protocolo')));
+}
+function accountCard() {
+  const a = sb.getAuth();
+  if (!a) return h('div', { class: 'card', 'data-account': 'off' }, h('h2', {}, 'Conta'),
+    h('p', { class: 'muted' }, 'Você está usando sem conta: seus dados ficam só neste aparelho. Com uma conta, eles ficam guardados e aparecem em qualquer aparelho.'),
+    h('button', { class: 'primary', 'data-acc': 'signup', onclick: () => { ui.welcome = { step: 'auth', mode: 'signup', overlay: true }; render(); } }, 'Criar conta e guardar meus dados'),
+    h('button', { class: 'ghost', 'data-acc': 'login', style: 'margin-top:8px', onclick: () => { ui.welcome = { step: 'auth', mode: 'login', overlay: true }; render(); } }, 'Já tenho conta · Entrar'));
+  const hh = (t) => new Date(t).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+  const status = { ok: sync.at ? `✓ Sincronizado às ${hh(sync.at)}` : '✓ Conectado', pending: 'Sincronizando…', offline: 'Sem conexão: sincroniza quando a internet voltar.', error: sync.err || 'Não consegui sincronizar agora.', conflict: 'Escolha qual versão manter (aviso no topo).' }[sync.st] || '';
+  return h('div', { class: 'card', 'data-account': 'on' }, h('h2', {}, 'Conta'),
+    h('p', {}, 'Conectado como ', h('b', {}, a.user.email)), h('p', { class: 'muted', 'data-sync-status': sync.st }, status),
+    h('button', { class: 'ghost', 'data-acc': 'sync', onclick: () => { sync.st = 'pending'; render(); syncNow(); } }, 'Sincronizar agora'),
+    h('button', { class: 'ghost danger', 'data-acc': 'out', style: 'margin-top:8px', onclick: () => {
+      if (!confirm('Sair da conta? Seus dados continuam neste aparelho, mas deixam de ser sincronizados.')) return;
+      sb.signOut(); localStorage.removeItem(SYNC_KEY); sync.st = 'off'; sync.conflict = null; render(); toast('Você saiu da conta'); } }, 'Sair da conta'));
+}
+
 /* ---------- navegação ---------- */
 const TABS = [['treino', '🏋️ Treino'], ['dieta', '🍽️ Dieta'], ['agua', '💧 Água'], ['corpo', '📈 Corpo'], ['config', '⚙️ Dados']];
 function renderNav() {
@@ -141,6 +308,11 @@ function renderNav() {
 function render() {
   renderNav();
   const app = document.getElementById('app'); app.replaceChildren();
+  if (ui.welcome) { document.getElementById('nav').replaceChildren(); return viewWelcome(app); }
+  if (sync.conflict) app.append(h('div', { class: 'card', 'data-conflict': '1' }, h('h2', {}, '⚠️ Dados diferentes na conta e neste aparelho'),
+    h('p', { class: 'muted' }, 'A sua conta tem dados que este aparelho não tem, e este aparelho tem mudanças que a conta não tem. Escolha qual versão manter.'),
+    h('button', { class: 'primary', 'data-conflict-remote': '1', onclick: () => resolveConflict(true) }, 'Usar os dados da conta'),
+    h('button', { class: 'ghost danger', 'data-conflict-local': '1', style: 'margin-top:8px', onclick: () => { if (confirm('Os dados da conta serão substituídos pelos deste aparelho. Continuar?')) resolveConflict(false); } }, 'Usar os dados deste aparelho (substitui a conta)')));
   ({ treino: viewTreino, dieta: viewDieta, agua: viewAgua, corpo: viewCorpo, config: viewConfig })[ui.tab](app);
   if (ui.focus) { document.querySelector(ui.focus)?.focus(); ui.focus = null; }
 }
@@ -1222,6 +1394,7 @@ function viewCorpo(app) {
 /* ---------- dados ---------- */
 function viewConfig(app) {
   app.append(h('h1', {}, 'Dados'));
+  app.append(accountCard());
   const ver = h('span', { 'data-version': '1' }, '…');
   if (window.caches) caches.keys().then((ks) => { const k = ks.filter((x) => x.startsWith('hermes-fit-v')).sort().pop(); ver.textContent = k ? k.replace('hermes-fit-', '') : 'sem cache'; });
   app.append(h('p', { class: 'muted' }, 'Versão do app neste aparelho: ', ver));
@@ -1244,12 +1417,24 @@ function viewConfig(app) {
       } catch { toast('Arquivo inválido'); }
     } }),
     h('button', { class: 'ghost danger', style: 'margin-top:14px', onclick: () => {
-      if (confirm('Apagar TODOS os dados deste aparelho?')) { state = structuredClone(DEFAULT); ui.session = defaultSession(ui.date); save(); render(); }
+      if (confirm(sb.getAuth() ? 'Apagar TODOS os dados? Como você está com conta, os dados da conta também serão apagados na sincronização.' : 'Apagar TODOS os dados deste aparelho?')) { state = structuredClone(DEFAULT); ui.session = defaultSession(ui.date); save(); render(); }
     } }, 'Apagar tudo')));
 }
 
 /* ---------- início ---------- */
 render();
+(async () => {
+  // volta de um link do e-mail (confirmação ou redefinir senha)
+  if (/access_token=/.test(location.hash)) {
+    try {
+      const r = await sb.fromHash(location.hash); history.replaceState(null, '', location.pathname + location.search);
+      if (r && r.type === 'recovery') { ui.welcome = { step: 'newpw', overlay: true }; render(); }
+      else if (r) { setMeta({ at: null, syncedMod: 0 }); toast('E-mail confirmado!'); await syncNow(); }
+    } catch { history.replaceState(null, '', location.pathname + location.search); toast('Link inválido ou vencido'); }
+  } else if (sb.getAuth()) syncNow();
+})();
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') syncNow(); });
+addEventListener('online', () => syncNow());
 if ('serviceWorker' in navigator) {
   navigator.serviceWorker.register('./sw.js', { updateViaCache: 'none' }).then((r) => { r.update().catch(() => {}); }).catch(() => {});
   // quando uma versão nova assume, recarrega uma vez (se não estiver digitando) para o celular não ficar preso na antiga

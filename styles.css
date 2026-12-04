@@ -98,3 +98,9 @@ select { background-image: linear-gradient(45deg, transparent 50%, var(--muted) 
 input[type=checkbox] { display: inline-block; width: 22px; height: 22px; -webkit-appearance: auto; appearance: auto; }
 input[type=radio] { -webkit-appearance: auto; appearance: auto; height: auto; }
 select { padding-left: 10px; padding-right: 24px; text-overflow: ellipsis; background-position: calc(100% - 14px) 50%, calc(100% - 9px) 50%; }
+
+/* primeiro acesso / conta */
+.welcome { padding-top: 6vh; }
+.welcome .logo { font-size: 44px; text-align: center; }
+.welcome h1 { text-align: center; margin: 4px 0 14px; }
+.hint.err { background: #2a1517; border-color: #5c2227; color: #fca5a5; }
